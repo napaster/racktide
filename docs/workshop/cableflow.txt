@@ -1,0 +1,21 @@
+[h1]RackTide CableFlow[/h1]
+A compatibility and performance patch for [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3842083995]RackAutoCable[/url]. Formerly RackAutoCable Fix. The original RackAutoCable mod is required separately and is not included.
+
+[list]
+[*]Reuses catalog/module price data per cabling plan instead of repeatedly scanning all shop items.
+[*]Handles sparse/modded SFP IDs while retaining the original compatibility and price/speed preferences.
+[*]Prepares at most one SFP per frame, then lets the original mod place the cables.
+[*]Stops after a failed insertion instead of replaying a potentially charged operation.
+[*]Keeps the original two-second J hold, cancellation, routing, colors and purchasing behavior.
+[/list]
+
+[h2]Install[/h2]
+Windows x64, MelonLoader 0.7.3 and RackAutoCable 1.5.3. Tested with Data Center 1.1.12b.
+Close the game and merge this item's Mods directory into the folder containing Data Center.exe, or use an existing compatible Workshop sync tool. The compatibility filename is RackAutoCable.Fix.dll; replace the old copy, do not keep two.
+
+No AutoSfp, Console, IPAM or gregCore dependency. Aim at a server and hold J as usual. A single native insertion/cable creation can still take time; this patch spreads preparation work and does not promise a fixed frame rate.
+
+Credit for cable planning, placement and purchasing belongs to the original RackAutoCable author. This item distributes only the independent patch.
+[url=https://github.com/tokrist/racktide]Source, installation and changelog[/url]
+[url=https://github.com/tokrist/racktide/issues/new/choose]Report a bug or request a feature[/url]
+MIT-licensed own code and assets.

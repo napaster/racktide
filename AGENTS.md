@@ -1,0 +1,10 @@
+# RackTide development instructions
+
+- Public source belongs here. Never commit game/Steam/mod dependency DLLs, saves, logs, browser profiles, tokens, dumps or workstation-specific test captures.
+- Keep Console, Swap and CableFlow independently installable. DLL names and user-data paths preserve compatibility with RackPilot, QuickSwap and RackAutoCable Fix.
+- Read `CONTRIBUTING.md` and the affected mod's README before changing runtime behavior.
+- Run `scripts/Test.ps1 -PortableOnly`; use `-GameRoot` for a native build when licensed local references are available. Do not claim a native test ran merely because compilation or portable checks passed.
+- Unity calls run on the game thread. Keep recurring capture work sliced and avoid new scene-wide scans.
+- Native duplicate-IP validation shows notifications. Filter occupied, ineligible and reserved candidates before calling it; do not hide genuine notifications globally.
+- Preserve temporary test state and restore it. Do not publish, merge or operate the game unless the user has authorized that scope.
+- Update the relevant version, `mods.json` and changelog for releases. Package only explicit runtime allowlists.

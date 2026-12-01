@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>RackTide Console</title><link rel="icon" href="/favicon.ico" sizes="any"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#racks"><img src="/brand.png" width="36" height="36" alt=""><span>RackTide<small>Console</small></span></a>
+    <nav aria-label="Main navigation">
+      <a href="#racks">Racks</a><a href="#topology">Topology</a><a href="#devices">Devices</a><a href="#ipam">Customers &amp; IPAM</a><a href="#rules">Network rules</a><a href="#ports">VLAN ports</a><a href="#lifetime">Lifetime</a>
+    </nav>
+    <small>Data Center · 0.2.9</small>
+  </aside>
+  <div class="app-shell">
+    <header class="topbar"><span id="connection" role="status">Connecting…</span><div class="topbar-actions"><label class="theme-control">Theme <select id="theme-select" aria-label="Color theme"><option value="dark" selected>Dark</option><option value="light">Light</option></select></label></div></header>
+    <main>
+      <div id="mode-banner" class="notice warning" hidden></div>
+      <div class="page-heading"><h1 id="page-title">Racks</h1><button class="button" id="export">Export JSON</button></div>
+      <div id="stats" class="stats"></div>
+      <section id="content"><div class="empty">Waiting for the game…</div></section>
+    </main>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

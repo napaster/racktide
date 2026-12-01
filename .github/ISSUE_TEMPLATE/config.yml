@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installation and upgrades
+    url: https://github.com/tokrist/racktide/blob/main/docs/INSTALLATION.md
+    about: Read the installation guide before reporting a loading problem.
+  - name: Private security report
+    url: https://github.com/tokrist/racktide/security/advisories/new
+    about: Keep exploitable security issues out of public bug reports.

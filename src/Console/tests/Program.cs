@@ -1,0 +1,90 @@
+using RackPilot;
+var checks = 0;
+void Check(bool ok, string name) { checks++; if (!ok) throw new Exception(name); }
+void Reject(Action run, string name) { var rejected = false; try { run(); } catch (ArgumentException) { rejected = true; } Check(rejected, name); }
+Check(Guard.Ip("0.0.0.0") == 0, "IPv4 zero");
+Check(Guard.Ip("255.255.255.255") == uint.MaxValue, "IPv4 upper bound");
+Check(Guard.Ip("10.0.0.2") < Guard.Ip("10.0.0.10"), "Allocation uses numeric IP order");
+foreach (var value in new[] {"10.0.0", "10.0.0.256", "10.-1.0.1", "10.0.0.1.2", "10.0. 1.2", "<script>", "::1"}) Reject(() => Guard.Ip(value), "Reject IPv4: " + value);
+Check(Guard.Cidr(" 10.1.0.0/24 ") == "10.1.0.0/24", "CIDR trim");
+Check(Guard.Cidr("0.0.0.0/0") == "0.0.0.0/0", "Default route");
+Check(Guard.Cidr("*", true) == "", "Wildcard becomes native unrestricted field");
+Check(Guard.Cidr("", true) == "", "Preserve native unrestricted field");
+Reject(() => Guard.Cidr("*"), "No wildcard in subnet");
+Reject(() => Guard.Cidr("10.0.0.0/33"), "Reject oversized mask");
+Reject(() => Guard.Cidr("10.0.0.0/-1"), "Reject negative mask");
+Reject(() => Guard.Cidr("10.0.0.0/24/25"), "Reject nested mask");
+Reject(() => Guard.Range(0,1,4094,"VLAN"), "Reject VLAN zero");
+Reject(() => Guard.Range(4095,1,4094,"VLAN"), "Reject reserved VLAN");
+Check(Guard.Range(4094,1,4094,"VLAN")==4094, "Max VLAN");
+Check(Guard.LocalRequest("127.0.0.1:8178","http://127.0.0.1:8178","same-origin",8178), "Local same-origin accepted");
+Check(Guard.LocalRequest("127.0.0.1:8178",null,null,8178), "Local CLI accepted");
+Check(!Guard.LocalRequest("127.0.0.1:8178","https://evil.example","cross-site",8178), "CSRF rejected");
+Check(!Guard.LocalRequest("attacker.example:8178",null,null,8178), "DNS rebinding rejected");
+Check(!Guard.LocalRequest("127.0.0.1:8178","null","cross-site",8178), "Opaque origin rejected");
+Check(Guard.Hash(new {a=1})==Guard.Hash(new {a=1}), "Stable state hash");
+Check(Guard.Hash(new {a=1})!=Guard.Hash(new {a=2}), "Changed state invalidates preview");
+Check(Domain.Gbps(.20000000298023224)==1,"Native 1 Gbps conversion");
+Check(Domain.Gbps(2)==10 && Domain.Gbps(5)==25,"Native 10 / 25 Gbps conversion");
+Check(Domain.Lifetime(16,100,false)=="healthy","Above 15% remains healthy");
+Check(Domain.Lifetime(15,100,false)=="warning","15% boundary");
+Check(Domain.Lifetime(10,100,false)=="warning","10% remains warning until expiry");
+Check(Domain.Lifetime(1,100,false)=="warning","One second remaining is not expired");
+Check(Domain.Lifetime(90,100,true)=="broken","Broken is a separate state");
+Check(Domain.CableMedium(0)=="UTP" && Domain.CableMedium(1)=="Fibre" && Domain.CableMedium(2)=="QFibre" && Domain.CableMedium(99)==null,"Native reel medium mapping");
+Check(Domain.CableIdentity(2,"a",1,"b",2)==Domain.CableIdentity(2,"b",2,"a",1),"Cable identity survives reversed endpoints");
+Check(Domain.CableIdentity(2,"a",1,"b",2)!=Domain.CableIdentity(2,"a",1,"c",2),"Cable history does not follow a reused ID to new endpoints");
+Check(Domain.Lifetime(0,100,false)=="critical","Expired is critical");
+Check(Domain.Lifetime(10,0,false)=="unknown","Unknown rated life");
+var mounts=new[]{new Domain.Mount(1,0,100,new(0,0,0)),new Domain.Mount(1,1,101,new(0,.1,0))};
+var aliases=new[]{new Domain.Mount(1,1,102,new(0,3.072,0)),new Domain.Mount(1,2,102,new(0,3.028,0)),new Domain.Mount(1,4,102,new(0,2.939,0))};
+Check(Domain.ResolvePlacement(new(0,3.028,0),102,102,aliases).Mount?.Index==2,"Aliased native UID uses physical row");
+Check(Domain.ResolvePlacement(new(0,0,0),100,101,mounts).Mount?.Uid==100,"Persistent UID wins over stale reference");
+Check(Domain.ResolvePlacement(new(0,.1,0),100,100,mounts).Mount?.Uid==101,"Exact physical mount corrects stale UID");
+Check(Domain.ResolvePlacement(new(0,2,0),100,100,mounts).Issue!=null,"Physical disagreement is visible");
+Check(Domain.Overlap(4,3,4,1)&&!Domain.Overlap(4,3,7,1),"Rack overlap boundaries");
+var access=Domain.Compact(Enumerable.Range(1,4094).Where(v=>v!=784));
+Check(access.Mode=="allow"&&access.Vlans.SequenceEqual(new[]{784})&&access.DeniedCount==4093,"Single VLAN allow-list is compact");
+Check(Enumerable.Range(1,4094).All(v=>access.Allows(v)==(v==784)),"Exactly one server VLAN passes");
+Check(Domain.Compact(Array.Empty<int>()).Allows(4094),"Empty deny-list is unrestricted");
+Check(!Domain.MakePolicy("allow",Array.Empty<int>()).Allows(1),"Empty allow-list blocks all");
+Reject(()=>Domain.MakePolicy("allow",new[]{4095}),"Reserved VLAN rejected");
+Reject(()=>Domain.MakePolicy("bad",new[]{1}),"Invalid mode rejected");
+double frameTime = 0; var operations = 0; var disposed = false;
+IEnumerable<int> BudgetedWork(double cost)
+{
+    try { for (var i = 0; i < 7; i++) { operations++; frameTime += cost; yield return 0; } }
+    finally { disposed = true; }
+}
+using (var work = BudgetedWork(.6).GetEnumerator())
+{
+    Check(!FrameBudget.Advance(work, () => frameTime) && operations == 2, "Capture yields after consuming one frame's budget");
+    frameTime = 0;
+    Check(!FrameBudget.Advance(work, () => frameTime) && operations == 4, "Deferred work resumes without repeating operations");
+    while (true) { frameTime = 0; if (FrameBudget.Advance(work, () => frameTime)) break; }
+    Check(operations == 7 && disposed, "Budgeted capture eventually completes all operations");
+}
+frameTime = 0; operations = 0; disposed = false;
+using (var work = BudgetedWork(40).GetEnumerator())
+    Check(!FrameBudget.Advance(work, () => frameTime) && operations == 1, "A slow native call never starts another operation in the same frame");
+Check(disposed && operations == 1, "Cancelling stale capture disposes pending work");
+var physicalPair=Domain.ResolveCableEnds(new[]{new Domain.CableEnd("server",0),new Domain.CableEnd("switch",5)},null,null);
+Check(Domain.SfpMedium(0)=="UTP", "An inserted RJ45 SFP adapter identifies a copper cable even when the cage remains marked SFP");
+Check(Domain.SfpMedium(3)=="QFibre" && Domain.SfpMedium(2)=="Fibre", "Native module types 3 and 2 retain their distinct QSFP and optical media mapping");
+Check(Domain.SfpMedium(-1)==null && Domain.SfpMedium(1)==null && Domain.SfpMedium(99)==null, "Empty, cage capability or unsupported module data never invents a cable type");
+Check(Domain.NeedsPowerChange(false,false,true) && Domain.NeedsPowerChange(true,false,false),"Power commands support both requested state changes");
+Check(!Domain.NeedsPowerChange(true,false,true) && !Domain.NeedsPowerChange(false,false,false),"Repeated power commands cannot toggle a server back accidentally");
+var brokenPowerRejected=false;try { Domain.NeedsPowerChange(false,true,true); } catch (InvalidOperationException) { brokenPowerRejected=true; }
+Check(brokenPowerRejected && Domain.NeedsPowerChange(true,true,false),"Broken servers cannot start but may still be shut down");
+Check(!Domain.HasAssignment(-1,-1,"") && !Domain.HasAssignment(-1,-1,"0.0.0.0"),"Native empty assignment sentinels are recognized");
+Check(Domain.HasAssignment(0,-1,"") && Domain.HasAssignment(-1,0,"") && Domain.HasAssignment(-1,-1,"10.0.0.2"),"Partial assignments can be cleared without overlooking customer zero");
+Check(Domain.CanonicalIp("010.002.003.004")=="10.2.3.4","Manual IPv4 input is normalized before native validation");
+var occupied=Domain.OccupiedAddresses(new string?[]{"10.0.0.2","010.000.000.002","10.0.0.3",null,"","0.0.0.0","invalid"});
+Check(occupied.SetEquals(new[]{Guard.Ip("10.0.0.2"),Guard.Ip("10.0.0.3")}),"All assigned addresses are reserved independently of server power and registration");
+Check(physicalPair is { Physical:true } && physicalPair.Source.DeviceId=="server" && physicalPair.Target.DeviceId=="switch", "Unpowered auto-cabled endpoints do not require an active network entry");
+Check(Domain.ResolveCableEnds(new[]{new Domain.CableEnd("server",0),new Domain.CableEnd("switch",5)},"customer","switch")==physicalPair,"Physical ports take precedence over a logical network endpoint");
+Check(Domain.ResolveCableEnds(new[]{new Domain.CableEnd("switch",5)},"customer","switch") is { Physical:false,Source.Port:null,Target.Port:5 },"External network endpoints retain their known physical port");
+Check(Domain.ResolveCableEnds(new[]{new Domain.CableEnd("switch",5)},null,null)==null,"An unfinished cable never invents a second endpoint");
+Check(Domain.ResolveCableEnds(new[]{new Domain.CableEnd("a",0),new Domain.CableEnd("b",0),new Domain.CableEnd("c",0)},"a","b")==null,"Ambiguous physical endpoints never create a false pair");
+Check(Domain.ResolveCableEnds(new[]{new Domain.CableEnd("a",0),new Domain.CableEnd("a",0),new Domain.CableEnd("b",1)},null,null) is {Physical:true},"Repeated native references do not duplicate physical cables");
+Console.WriteLine($"PASS: {checks} input, IP, origin, placement, lifetime, capacity, VLAN, physical cable and frame-budget checks.");

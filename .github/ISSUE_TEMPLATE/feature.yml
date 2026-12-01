@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a concrete improvement.
+title: "[Feature] "
+labels: [enhancement, needs-triage]
+body:
+  - type: dropdown
+    id: mod
+    attributes: {label: Mod, options: [Console, Swap, CableFlow, Shared maintenance]}
+    validations: {required: true}
+  - type: textarea
+    id: problem
+    attributes: {label: What task is difficult today?}
+    validations: {required: true}
+  - type: textarea
+    id: proposal
+    attributes: {label: Proposed behavior, description: "Describe a concrete example and relevant game constraints."}
+    validations: {required: true}

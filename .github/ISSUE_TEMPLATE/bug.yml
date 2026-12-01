@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible RackTide problem.
+title: "[Bug] "
+labels: [bug, needs-triage]
+body:
+  - type: dropdown
+    id: mod
+    attributes:
+      label: Mod
+      options: [Console, Swap, CableFlow]
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: Mod version, placeholder: "For example: Console 0.2.9"}
+    validations: {required: true}
+  - type: input
+    id: runtime
+    attributes: {label: Game, MelonLoader and Windows versions}
+    validations: {required: true}
+  - type: textarea
+    id: steps
+    attributes: {label: Reproduction steps, description: "Include what you clicked or changed, expected behavior and actual behavior."}
+    validations: {required: true}
+  - type: textarea
+    id: other-mods
+    attributes: {label: Relevant other mods and versions}
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Log excerpt or screenshot
+      description: "Use the smallest relevant excerpt. Remove personal paths. Do not upload tokens, browser profiles, saves or game DLLs publicly."

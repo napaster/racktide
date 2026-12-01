@@ -1,0 +1,202 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MelonLoader;
+using MelonLoader.Utils;
+
+[assembly: MelonInfo(typeof(RackPilot.Mod), "RackTide Console", "0.2.9", "tokrist")]
+[assembly: MelonGame("Waseku", "Data Center")]
+
+namespace RackPilot;
+
+public sealed class Mod : MelonMod
+{
+    const int Port = 8178;
+    readonly ConcurrentQueue<Job> jobs = new();
+    readonly string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    HttpListener? listener;
+    MelonPreferences_Entry<bool>? openBrowser;
+    long openBrowserAfter;
+    bool browserOpened;
+    readonly string instance = Guid.NewGuid().ToString("N");
+    public static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    sealed class Job
+    {
+        public readonly TaskCompletionSource<object> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Func<object> Run = null!;
+        public long Deadline = Environment.TickCount64 + 6000;
+        public int State; // 0 queued, 1 running, 2 cancelled/completed
+    }
+
+    public override void OnInitializeMelon()
+    {
+        try
+        {
+            GameBridge.DataDirectory = Path.Combine(MelonEnvironment.UserDataDirectory, "RackPilot");
+            Directory.CreateDirectory(GameBridge.DataDirectory);
+            var preferences = MelonPreferences.CreateCategory("RackPilot");
+            openBrowser = preferences.CreateEntry("OpenBrowserOnStart", true, "Open the RackPilot window with the game");
+            GameBridge.PortPolicy.Enabled = preferences.CreateEntry("AutoAccessVlan", true, "Allow only the connected server VLAN on access ports").Value;
+            GameBridge.PortPolicy.Initialize();
+            LoadGuard.Install(HarmonyInstance);
+            GameBridge.InventoryCache.InstallRackEvents(HarmonyInstance);
+            GameBridge.CableMedia.Install(HarmonyInstance);
+            preferences.SaveToFile();
+            listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            listener.Start();
+            openBrowserAfter = Environment.TickCount64 + 2500;
+            _ = Serve();
+            MelonLogger.Msg($"RackPilot: http://127.0.0.1:{Port}/");
+        }
+        catch (Exception ex) { MelonLogger.Error("RackPilot startup: " + ex.Message); }
+    }
+
+    public override void OnUpdate()
+    {
+        // Open once per game process, after the listener starts. Never reopen on scene changes.
+        if (!browserOpened && openBrowser?.Value == true && listener?.IsListening == true && Environment.TickCount64 >= openBrowserAfter)
+        {
+            browserOpened = true;
+            try
+            {
+                var helper = Path.Combine(Path.GetDirectoryName(MelonEnvironment.UserDataDirectory)!, "Mods", "RackPilot", "RackPilot.Window.exe");
+                if (!File.Exists(helper)) throw new FileNotFoundException("RackPilot.Window.exe is missing. Install the complete RackPilot package.");
+                var start = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+                start.ArgumentList.Add(Process.GetCurrentProcess().Id.ToString());
+                start.ArgumentList.Add($"http://127.0.0.1:{Port}/");
+                start.ArgumentList.Add(Path.Combine(GameBridge.DataDirectory, "browser"));
+                Process.Start(start);
+            }
+            catch (Exception ex) { MelonLogger.Warning("RackPilot window: " + ex.Message); }
+        }
+        LoadGuard.Tick();
+        GameBridge.PortPolicy.Tick();
+        GameBridge.InventoryCache.Tick();
+        // All game objects are read or changed on Unity's main thread, only on request.
+        for (var i = 0; i < 2 && jobs.TryDequeue(out var job); i++)
+        {
+            if (Environment.TickCount64 > job.Deadline || Interlocked.CompareExchange(ref job.State, 1, 0) != 0)
+            {
+                job.Done.TrySetException(new TimeoutException("The game did not respond. Load a saved game."));
+                continue;
+            }
+            try { job.Done.TrySetResult(job.Run()); }
+            catch (Exception ex) { job.Done.TrySetException(ex); }
+            finally { Interlocked.Exchange(ref job.State, 2); }
+        }
+    }
+
+    public override void OnDeinitializeMelon()
+    {
+        try { listener?.Close(); } catch { }
+        while (jobs.TryDequeue(out var job)) job.Done.TrySetCanceled();
+    }
+
+    async Task<object> Main(Func<object> run)
+    {
+        if (jobs.Count > 8) throw new InvalidOperationException("Too many requests. Try again.");
+        var job = new Job { Run = run };
+        jobs.Enqueue(job);
+        var winner = await Task.WhenAny(job.Done.Task, Task.Delay(6500));
+        if (winner == job.Done.Task) return await job.Done.Task;
+        if (Interlocked.CompareExchange(ref job.State, 2, 0) == 0)
+            throw new TimeoutException("Request expired. No change was made.");
+        // A started mutation must report its actual result, never a misleading timeout.
+        return await job.Done.Task;
+    }
+
+    async Task Serve()
+    {
+        while (listener?.IsListening == true)
+        {
+            HttpListenerContext context;
+            try { context = await listener.GetContextAsync(); } catch { break; }
+            _ = Handle(context);
+        }
+    }
+
+    async Task Handle(HttpListenerContext ctx)
+    {
+        var req = ctx.Request;
+        var res = ctx.Response;
+        try
+        {
+            res.Headers["X-Content-Type-Options"] = "nosniff";
+            res.Headers["Referrer-Policy"] = "no-referrer";
+            res.Headers["Cache-Control"] = "no-store";
+            res.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+            if (!Guard.LocalRequest(req.Headers["Host"] ?? "", req.Headers["Origin"], req.Headers["Sec-Fetch-Site"], Port))
+            { await Reply(res, 403, new { error = "Only the local RackPilot page may use this API." }); return; }
+            var path = req.Url?.AbsolutePath ?? "/";
+            if (path == "/api/session" && req.HttpMethod == "GET")
+            { await Reply(res, 200, new { token, instance, version = "0.2.9", mode = "live" }); return; }
+            if (path == "/api/snapshot" && req.HttpMethod == "GET")
+            {
+                var bytes = GameBridge.InventoryCache.ReadJson();
+                res.ContentType = "application/json; charset=utf-8"; res.ContentLength64 = bytes.Length;
+                await res.OutputStream.WriteAsync(bytes.AsMemory()); return;
+            }
+            if (path == "/api/performance" && req.HttpMethod == "GET")
+            { await Reply(res, 200, GameBridge.InventoryCache.Performance()); return; }
+            if (path == "/api/diagnostics" && req.HttpMethod == "GET")
+            { await Reply(res, 200, await Main(GameBridge.Diagnostics)); return; }
+            if (path.StartsWith("/api/"))
+            {
+                if (req.HttpMethod != "POST") { await Reply(res, 405, new { error = "POST required." }); return; }
+                if (req.Headers["X-RackPilot-Token"] != token) { await Reply(res, 403, new { error = "Session expired. Automatic reconnect is in progress." }); return; }
+                if (req.ContentLength64 > 65536) { await Reply(res, 413, new { error = "Request is too large." }); return; }
+                if (!(req.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
+                { await Reply(res, 415, new { error = "JSON required." }); return; }
+                using var buffer = new MemoryStream();
+                var part = new byte[4096];
+                int read;
+                while ((read = await req.InputStream.ReadAsync(part.AsMemory())) > 0)
+                {
+                    if (buffer.Length + read > 65536) { await Reply(res, 413, new { error = "Request is too large." }); return; }
+                    await buffer.WriteAsync(part.AsMemory(0, read));
+                }
+                using var document = JsonDocument.Parse(buffer.ToArray());
+                var body = document.RootElement.Clone();
+                object result = path switch
+                {
+                    "/api/allocate/preview" => await Main(() => GameBridge.AllocatePreview(body)),
+                    "/api/change/preview" => await Main(() => GameBridge.ChangePreview(body)),
+                    "/api/server/power" => await Main(() => GameBridge.SetServerPower(body)),
+                    "/api/device/power" => await Main(() => GameBridge.SetDevicePower(body)),
+                    "/api/apply" => await Main(() => GameBridge.Apply(body)),
+                    _ => throw new ArgumentException("Unknown API endpoint.")
+                };
+                await Reply(res, 200, result);
+                return;
+            }
+            if (req.HttpMethod != "GET") { res.StatusCode = 405; return; }
+            var resource = path switch { "/" or "/index.html" => "index.html", "/app.js" => "app.js", "/ui.js" => "ui.js", "/layout.js" => "layout.js", "/columns.js" => "columns.js", "/theme.js" => "theme.js", "/topology.js" => "topology.js", "/style.css" => "style.css", "/brand.png" => "brand.png", "/favicon.ico" => "favicon.ico", _ => "" };
+            var localAsset = Path.Combine(GameBridge.DataDirectory, "web", resource);
+            using var stream = resource.Length > 0 && File.Exists(localAsset) ? File.OpenRead(localAsset)
+                : Assembly.GetExecutingAssembly().GetManifestResourceStream("RackPilot.Web." + resource);
+            if (stream == null) { res.StatusCode = 404; return; }
+            res.ContentType = resource.EndsWith(".js") ? "application/javascript; charset=utf-8" : resource.EndsWith(".css") ? "text/css; charset=utf-8" : resource.EndsWith(".png") ? "image/png" : resource.EndsWith(".ico") ? "image/x-icon" : "text/html; charset=utf-8";
+            await stream.CopyToAsync(res.OutputStream);
+        }
+        catch (Exception ex)
+        {
+            try { await Reply(res, ex is TimeoutException ? 503 : ex is ArgumentException or InvalidOperationException ? 409 : 500, new { error = ex.GetBaseException().Message }); } catch { }
+        }
+        finally { try { res.Close(); } catch { } }
+    }
+
+    static async Task Reply(HttpListenerResponse response, int status, object payload)
+    {
+        response.StatusCode = status;
+        response.ContentType = "application/json; charset=utf-8";
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, Json);
+        response.ContentLength64 = bytes.Length;
+        await response.OutputStream.WriteAsync(bytes.AsMemory());
+    }
+}

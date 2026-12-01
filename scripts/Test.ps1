@@ -1,0 +1,21 @@
+param([switch]$PortableOnly,[string]$GameRoot=$env:DATACENTER_GAME_ROOT)
+$ErrorActionPreference='Stop'
+$rackTideRoot=Split-Path $PSScriptRoot -Parent
+function Invoke-Checked([string]$Command,[string[]]$Arguments){ & $Command @Arguments; if($LASTEXITCODE -ne 0){throw "$Command failed with exit code $LASTEXITCODE"} }
+Push-Location $rackTideRoot
+try {
+ Invoke-Checked dotnet @('run','--project','src/Console/tests/GuardTests.csproj','-c','Release')
+ Invoke-Checked node @('--test','src/Console/tests/ui.test.js','src/Console/tests/columns.test.js')
+ Invoke-Checked dotnet @('run','--project','src/Swap/tests/Checks.csproj','-c','Release')
+ if($PortableOnly){Invoke-Checked dotnet @('run','--project','src/CableFlow/tests/Checks.csproj','-c','Release')}
+ else {
+  if(!$GameRoot){throw 'Supply -GameRoot or DATACENTER_GAME_ROOT for native checks.'}
+  $rackTideOriginal=Join-Path $GameRoot 'Mods/RackAutoCable.dll'
+  if(!(Test-Path -LiteralPath $rackTideOriginal)){throw 'CableFlow signature checks require the installed RackAutoCable.dll.'}
+  Invoke-Checked dotnet @('run','--project','src/CableFlow/tests/Checks.csproj','-c','Release','--',$rackTideOriginal)
+  foreach($rackTideMod in (Get-Content mods.json -Raw|ConvertFrom-Json).mods){Invoke-Checked dotnet @('build',$rackTideMod.project,'-c','Release',('-p:GameRoot='+$GameRoot),'--nologo')}
+ }
+ if($IsWindows){Invoke-Checked dotnet @('build','src/Console/Window/RackPilot.Window.csproj','-c','Release','--nologo')}
+ New-Item -ItemType Directory -Force artifacts | Out-Null
+ @{passed=$true;scope=$(if($PortableOnly){'portable'}else{'portable-and-native-build'});checkedAt=(Get-Date -Format o);nativeGameBehavior='Requires separate live verification'} | ConvertTo-Json | Set-Content artifacts/test-report.json -Encoding utf8
+}finally{Pop-Location}

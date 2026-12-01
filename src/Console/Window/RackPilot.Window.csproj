@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><OutputType>WinExe</OutputType><AssemblyName>RackPilot.Window</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><RuntimeIdentifier>win-x64</RuntimeIdentifier><ApplicationIcon>../../../assets/brand/racktide.ico</ApplicationIcon><Product>RackTide Console</Product><Description>RackTide Console managed window</Description></PropertyGroup>
+  <ItemGroup><Content Include="../../../assets/brand/racktide.ico" Link="racktide.ico" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+</Project>

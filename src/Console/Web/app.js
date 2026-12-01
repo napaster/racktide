@@ -1,0 +1,332 @@
+import {kindName,plural,family,assigned,duration,rate,allows,moveVlan,topology,floorLayout,compatibleSnapshotVersion,lifeState,powerState,supportsPower,allocationRoute,routeLayout,physicalRouteLayout,currentCustomerRoute,duplicateAddresses} from './ui.js';
+import {mountTopology,mediumLabel,cableRate,bundleRate,placeCableLabels} from './topology.js';
+import {topologyStructure} from './layout.js';
+import {enhanceColumnTables} from './columns.js';
+const $=(s,r=document)=>r.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pages={racks:'Racks',topology:'Topology',devices:'Devices',ipam:'Customers & IPAM',rules:'Network rules',ports:'VLAN ports',lifetime:'Lifetime'};
+let state,session,pollBusy=false,sessionAt=0,lastError='',mainStamp='',query='',expanded=false,preview,graph,portEditor;
+let modalDevice=null,modalTab='general',toastTimer,graphView;
+const powerBusy=new Set();
+const page=()=>location.hash.slice(1) in pages?location.hash.slice(1):'racks';
+const actual=()=>state?.devices.filter(d=>d.handle)??[];
+const servers=()=>actual().filter(d=>d.kind==='server');
+const device=id=>state?.devices.find(d=>d.id===id);
+const customer=id=>state?.customers.find(c=>c.id===Number(id));
+const rack=id=>state?.racks.find(r=>r.id===Number(id));
+const titleOf=id=>device(id)?.name||id||'—';
+const place=d=>rack(d.rackId)?`${rack(d.rackId).name} · U${d.u}${d.height>1?'–'+(d.u+d.height-1):''}`:'Unracked';
+const btn=(label,action,attrs='',cls='')=>`<button class="button ${cls}" data-action="${action}" ${attrs}>${label}</button>`;
+const options=(values,current)=>values.map(([id,label])=>`<option value="${esc(id)}" ${String(id)===String(current)?'selected':''}>${esc(label)}</option>`).join('');
+const select=(label,name,values,value,extra='')=>`<label class="field">${label}<select name="${name}" ${extra}>${options(values,value)}</select></label>`;
+const field=(label,name,value='',type='text',extra='')=>`<label class="field">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
+const row=(action,attrs,body)=>`<tr tabindex="0" role="button" data-action="${action}" ${attrs}>${body}</tr>`;
+const badge=(label,cls='')=>`<span class="badge ${cls}">${esc(label)}</span>`;
+const powerLabel=p=>(['external','passive'].includes(p.value)?'':'<span aria-hidden="true">⏻</span> ')+p.label;
+const hasAssignment=d=>d.customerId>=0||d.appId>=0||assigned(d.ip);
+const removeAssignmentButton=d=>d.kind==='server'&&hasAssignment(d)?btn('Remove assignment','unassign',`data-id="${esc(d.id)}" ${state.readOnly?'disabled':''}`,'danger'):'';
+const powerControl=d=>{if(!supportsPower(d))return status(d);const p=powerState(d);return `<button type="button" class="power-state power-${p.value} power-toggle" data-action="device-power" data-power-control data-id="${esc(d.id)}" data-on="${d.status!=='on'}" title="${d.status==='on'?'Turn off':'Turn on'} ${esc(d.name)}" aria-label="${d.status==='on'?'Turn off':'Turn on'} ${esc(d.name)}" ${state.readOnly||d.status==='broken'||powerBusy.has(d.id)?'disabled':''}>${powerLabel(p)}</button>`;};
+const status=d=>{const p=powerState(d);return `<span class="power-state power-${p.value}" data-power="${esc(d.id||'')}" title="${p.value==='on'?'Powered on':p.value==='off'?'Powered off':p.label}">${powerLabel(p)}</span>`;};
+const table=(head,body)=>`<div class="table-wrap"><table><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="${head.length}" class="empty">No records.</td></tr>`}</tbody></table></div>`;
+const panel=(title,body,actions='')=>`<div class="panel"><div class="panel-head"><h2>${title}</h2>${actions}</div>${body}</div>`;
+const hasLife=d=>d.ratedSeconds>0||d.remainingSeconds>=0;
+const life=d=>hasLife(d)||d.status==='broken'?`<span class="life ${lifeState(d)}" data-life="${esc(d.id)}" title="${d.status==='broken'?'Broken device':'Remaining service life'}">${d.status==='broken'?'💥':'<i></i>'}<span>${d.status==='broken'?'Broken':duration(d.remainingSeconds)}</span></span>`:'';
+const ipText=d=>assigned(d.ip)?d.ip:'No IP assigned';
+async function api(path,body){
+  const res=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json','X-RackPilot-Token':session?.token||''},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+  const data=await res.json();if(!res.ok||data.error)throw new Error(data.error||`HTTP ${res.status}`);return data;
+}
+function toast(message,error=false){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').className=error?'error':'';$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,7000);}
+async function poll(){
+  if(pollBusy)return;pollBusy=true;
+  try{
+    if(!session||Date.now()-sessionAt>10000){const next=await api('session');if(session?.instance&&next.instance!==session.instance){mainStamp='';preview=null;}session=next;sessionAt=Date.now();}
+    const data=await api('snapshot');if(!compatibleSnapshotVersion(data.version))throw new Error('The UI and game mod versions are incompatible. Install the matching RackTide Console package and restart the game.');
+    if(!Array.isArray(data.devices)||!Array.isArray(data.racks))throw new Error('Invalid game snapshot.');
+    state=data;lastError='';
+  }catch(e){lastError=e.message;}finally{pollBusy=false;render();}
+}
+function render(){
+  const p=page();document.body.classList.toggle('topology-page',p==='topology');$('#page-title').textContent=pages[p];document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+p));
+  $('#connection').textContent=lastError?'Disconnected':state?.ready?'Connected to game':'Waiting for a saved game';$('#connection').className=lastError?'disconnected':state?.ready?'connected':'';
+  const messages=[session?.mode==='demo'?'UI TEST — isolated fixture data; this page does not change the game.':'',lastError?`Automatic reconnect: ${lastError}`:'',state?.readOnlyReason,state?.policyError].filter(Boolean);
+  $('#mode-banner').hidden=!messages.length;$('#mode-banner').textContent=messages.join(' ');
+  if(!state?.ready){$('#stats').innerHTML='';$('#content').innerHTML='<div class="empty panel">Load your saved game. RackTide Console connects automatically.</div>';mainStamp='';return;}
+  metrics();const stamp=JSON.stringify([p,p==='topology'?topologyStructure(state.devices.map(d=>({...d,rackName:rack(d.rackId)?.name,customerName:customer(d.customerId)?.name})),state.links,query):state.stamp,query,expanded]);
+  if(stamp!==mainStamp){const camera=p==='topology'&&mainStamp&&JSON.parse(mainStamp)[2]===query?graphView?.camera():null;graphView?.destroy();graphView=null;mainStamp=stamp;$('#content').innerHTML=({racks:renderRacks,topology:renderTopology,devices:renderDevices,ipam:renderIpam,rules:renderRules,ports:renderPorts,lifetime:renderLifetime})[p]();if(p==='topology')graphView=mountTopology($('#graph-viewport'),graph,{camera});}
+  updateLive();enhanceColumnTables($('#content'),p);
+}
+function metrics(){
+  const counts=new Map();for(const d of actual())counts.set(d.kind,(counts.get(d.kind)||0)+1);
+  const breakdown=[...counts].map(([k,n])=>`${n} ${plural(k,n)}`).join(' · ');
+  const lives=actual().filter(d=>hasLife(d)||d.status==='broken'),critical=lives.filter(d=>lifeState(d)==='critical').length,warning=lives.filter(d=>lifeState(d)==='warning').length,broken=lives.filter(d=>lifeState(d)==='broken').length,next=lives.filter(d=>d.remainingSeconds>0&&d.status!=='broken').sort((a,b)=>a.remainingSeconds-b.remainingSeconds)[0];
+  const metric=(label,value,detail,action='',attrs='')=>`<${action?'button':'div'} class="stat" ${action?`data-action="${action}" ${attrs}`:''}><span>${label}</span><strong>${value}</strong><small>${detail}</small></${action?'button':'div'}>`;
+  const countsHtml=`<span class="eol-counts"><span class="eol-count broken" title="${broken} broken devices" aria-label="${broken} broken devices">💥 ${broken}</span><span class="eol-separator" aria-hidden="true">/</span><span class="eol-count critical" title="${critical} expired devices" aria-label="${critical} expired devices">🚨 ${critical}</span><span class="eol-separator" aria-hidden="true">/</span><span class="eol-count warning" title="${warning} devices at 15% life or less" aria-label="${warning} devices at 15% life or less"><span class="warning-symbol">⚠️</span> ${warning}</span></span>`;
+  const html=metric('Racks',state.racks.length,`${state.racks.reduce((n,r)=>n+r.slots.filter(s=>s.used).length,0)} occupied U`)+metric('Devices',actual().length,esc(breakdown),'navigate','data-page="devices"')+metric('Assigned IPs',`${servers().filter(d=>assigned(d.ip)).length} / ${servers().length}`,`${state.customers.length} customers`,'navigate','data-page="ipam"')+metric('EOL',countsHtml,next?`Next: ${duration(next.remainingSeconds)}`:'No active countdown','navigate','data-page="lifetime"');
+  if($('#stats').innerHTML!==html)$('#stats').innerHTML=html;
+}
+function updateLive(){
+  document.querySelectorAll('[data-life]').forEach(el=>{const d=device(el.dataset.life);if(d){el.className='life '+lifeState(d);el.innerHTML=`${d.status==='broken'?'💥':'<i></i>'}<span>${d.status==='broken'?'Broken':duration(d.remainingSeconds)}</span>`;const card=el.closest('.rack-device');if(card)for(const value of ['healthy','warning','critical','broken'])card.classList.toggle('eol-'+value,lifeState(d)===value);}});
+  document.querySelectorAll('[data-countdown]').forEach(el=>{const d=device(el.dataset.countdown);if(d)el.textContent=duration(d.remainingSeconds);});
+  graphView?.update(state.links,state.devices.map(d=>({...d,rackName:rack(d.rackId)?.name})));
+  document.querySelectorAll('dialog [data-cable-rate]').forEach(n=>{const l=state.links.find(l=>l.id===Number(n.dataset.cableRate));if(l)n.textContent=cableRate(l);});
+  document.querySelectorAll('[data-power]').forEach(el=>{const d=device(el.dataset.power);if(d){const p=powerState(d);el.className=`power-state power-${p.value}`;el.title=p.value==='on'?'Powered on':p.value==='off'?'Powered off':p.label;el.innerHTML=powerLabel(p);}});
+  document.querySelectorAll('[data-action="device-power"]').forEach(el=>{const d=device(el.dataset.id);if(!d)return;const p=powerState(d);el.dataset.on=String(d.status!=='on');el.className='power-state power-'+p.value+' power-toggle';el.innerHTML=powerLabel(p);el.title=(d.status==='on'?'Turn off ':'Turn on ')+d.name;el.setAttribute('aria-label',el.title);el.disabled=!!state.readOnly||d.status==='broken'||powerBusy.has(d.id);});
+  paintAllocationRoute();
+}
+function renderRacks(){
+  const scenes=[...new Set(state.racks.map(r=>r.scene))],q=query.trim().toLowerCase(),matches=r=>r.name.toLowerCase().includes(q);
+  const overview=scenes.map(s=>{const f=floorLayout(state.racks.filter(r=>r.scene===s));return `<div class="floorplan"><div class="floor-caption"><span>${esc(s)} · Floor plan</span></div><svg class="floor-svg" style="max-width:${f.width}px" viewBox="0 0 ${f.width} ${f.height}" preserveAspectRatio="xMinYMin meet" aria-label="Data center floor plan">${f.nodes.map(r=>`<g class="floor-rack ${q?(matches(r)?'search-match':'search-dim'):''}" data-action="rack" data-id="${r.id}" role="button" tabindex="0" aria-label="Go to ${esc(r.name)}" transform="translate(${r.px},${r.py})"><rect width="${r.w}" height="${r.h}" rx="2"/><path d="M0 ${r.h-4}H${r.w}"/><text x="${r.w/2}" y="${r.h/2+5}">${esc(r.name.length>8?r.name.slice(0,7)+'…':r.name)}</text><title>${esc(r.name)} · X ${r.x} / Z ${r.z}</title></g>`).join('')}<text class="floor-axis" x="0" y="${f.height-3}">X →</text><text class="floor-axis" x="0" y="12">Z ↑</text></svg></div>`;}).join('');
+  const cards=state.racks.filter(matches).map(r=>{
+    const units=r.slots.length,items=actual().filter(d=>d.rackId===r.id),verified=items.filter(d=>!d.placementConflict&&!d.placementIssue),issues=items.filter(d=>d.placementConflict||d.placementIssue),used=r.slots.filter(s=>s.used).length;
+    const cells=r.slots.map((s,i)=>`<span class="u-cell" style="grid-row:${i+1}">${units-i}</span><span class="slot-cell" style="grid-row:${i+1}"></span>`).join('');
+    const hardware=verified.map(d=>`<button class="rack-device ${esc(d.kind)}" data-action="device" data-id="${esc(d.id)}" style="grid-row:${d.row+1}/span ${d.height};--device-color:${/^#[0-9a-f]{6}$/i.test(d.color)?d.color:'#d8dee5'}" title="${esc(d.name)} · ${esc(place(d))}">${life(d)}<span class="rack-title">${status(d)}<span class="rack-name">${esc(d.name)}</span></span>${d.kind==='server'?`<span class="rack-customer">${esc(customer(d.customerId)?.name||'-')}</span><span class="rack-ip">${esc(ipText(d))}</span>`:''}</button>`).join('');
+    return `<article class="rack-card" id="rack-${r.id}"><header><div><h2>${esc(r.name)}</h2><small>${esc(r.scene)} · ${units} U</small>${items.length?`<small class="rack-power-summary">${items.filter(d=>d.status==='on').length} On · ${items.filter(d=>d.status==='off').length} Off${items.some(d=>d.status==='broken')?' · '+items.filter(d=>d.status==='broken').length+' Broken':''}</small>`:''}</div><span>${Math.round(used/Math.max(1,units)*100)}%</span></header><div class="rack-rail" style="grid-template-rows:repeat(${units},22px)">${cells}${hardware}</div>${issues.length?`<div class="placement-issues"><strong>Placement needs verification</strong>${issues.map(d=>btn(esc(d.name),'device',`data-id="${esc(d.id)}"`,'text-button')).join('')}</div>`:''}<footer><span>${items.length} devices · ${units-used} free U</span><span>X ${r.x} / Z ${r.z}</span></footer></article>`;
+  }).join('');
+  return panel('Rack overview',overview,`<input type="search" class="search rack-search" id="rack-search" value="${esc(query)}" placeholder="Search racks…" aria-label="Search racks" autocomplete="off">`)+`<div class="legend"><span>Healthy: game colors</span><span class="warning"><span class="warning-symbol">⚠️</span> ≤15% lifetime</span><span class="critical">🚨 Expired</span><span>💥 Broken: black</span></div><div class="rack-grid">${cards||'<div class="empty panel">No matching racks.</div>'}</div>`;
+}
+const deviceHead=(withLife=false)=>['Device','Type','Size','Customer','IP address','Location',withLife?'EOL countdown':'Status'];
+function deviceRows(items,withLife=false){const duplicates=duplicateAddresses(state.devices);return items.map(d=>row('device',`data-id="${esc(d.id)}"`,`<td data-filter-value="${esc(d.name+' '+kindName(d.kind)+' '+(d.model||''))}"><strong>${esc(d.name)}</strong><small>${esc(d.model||kindName(d.kind))}</small></td><td>${esc(d.kind==='server'?family(d.serverType):kindName(d.kind))}</td><td data-sort-value="${esc(d.height||'')}">${d.height>0?esc(d.height+' U'):'—'}</td><td data-column-value="${esc(customer(d.customerId)?.name||'-')}">${esc(customer(d.customerId)?.name||'-')}</td><td class="mono" data-column-value="${esc(assigned(d.ip)?d.ip:'')}">${esc(assigned(d.ip)?d.ip:'—')}${duplicates.has((d.ip||'').split('.').map(Number).join('.'))?'<small class="critical" title="This address is assigned to multiple servers">Duplicate IP</small>':''}</td><td>${esc(place(d))}</td><td data-column-value="${esc(withLife?(d.status==='broken'?'Broken':duration(d.remainingSeconds)):powerState(d).label)}" data-sort-value="${esc(withLife?d.remainingSeconds:powerState(d).label)}">${withLife?life(d):powerControl(d)}</td>`)).join('');}
+function renderDevices(){
+  const items=actual();
+  return panel(`${items.length} devices`,table(deviceHead(),deviceRows(items)));
+}
+function renderLifetime(){
+  const items=actual().filter(d=>hasLife(d)||d.status==='broken').sort((a,b)=>a.remainingSeconds-b.remainingSeconds);
+  return panel('Remaining service life',table(deviceHead(true),deviceRows(items,true)))+'<p class="muted">Yellow: 15% life or less. Red: expired. Black: broken. Countdown follows game time and pauses with the game.</p>';
+}
+function renderIpam(){
+  const rows=state.customers.map(c=>{const owned=servers().filter(s=>s.customerId===c.id);return row('customer',`data-id="${c.id}"`,`<td><strong>${esc(c.name)}</strong></td><td>${owned.length}</td><td>${owned.filter(d=>assigned(d.ip)).length}</td><td>${c.scopes.map(s=>`${esc(s.cidr)} · VLAN ${s.vlan}`).join('<br>')}</td>`);}).join('');
+  const routes=state.routers.flatMap(r=>r.routes.map(x=>row('rule-info',`data-id="${esc(r.id)}" data-type="route" data-index="${x.id}"`,`<td>${esc(r.name)}</td><td>VLAN ${x.sourceVlan}<small>${esc(x.sourceIp||'Entire VLAN')}</small></td><td>VLAN ${x.targetVlan}<small>${esc(x.targetIp||'Entire VLAN')}</small></td>`))).join('');
+  return panel('Customers',table(['Customer','Servers','Assigned IPs','Contract networks'],rows))+panel('VLAN translations',table(['Router','Source','Target'],routes));
+}
+function portSummary(p){return p.mode==='allow'?`Allow ${p.vlans.length?p.vlans.join(', '):'none'}`:p.vlans.length?`Block ${p.vlans.join(', ')}`:'Allow all VLANs';}
+function renderPorts(){
+  const items=actual().filter(d=>state.ports.some(p=>p.deviceId===d.id));
+  return panel('Switch port policies',table(['Device','Type','Ports','Automatic server ports'],items.map(d=>row('ports',`data-id="${esc(d.id)}"`,`<td><strong>${esc(d.name)}</strong></td><td>${kindName(d.kind)}</td><td>${state.ports.filter(p=>p.deviceId===d.id).length}</td><td>${state.ports.filter(p=>p.deviceId===d.id&&p.automatic&&p.expectedVlan).length}</td>`)).join('')))+`<p class="muted">Server access ports follow the assigned server VLAN by default. Uplinks retain their current trunk policy. Ctrl / Shift click selects multiple ports.</p>`;
+}
+function renderRules(){
+  return state.routers.map(r=>panel(esc(r.name),`<div class="section-title">Subnets · ASN ${r.asn}</div>`+table(['VLAN','Network'],r.subnets.map(s=>row('rule-info',`data-type="subnet" data-id="${esc(r.id)}" data-vlan="${s.vlan}"`,`<td>${s.vlan}</td><td class="mono">${esc(s.cidr)}</td>`)).join(''))+`<div class="section-title">VLAN / IP translations</div>`+table(['Source','Target'],r.routes.map(x=>row('rule-info',`data-type="route" data-id="${esc(r.id)}" data-index="${x.id}"`,`<td>VLAN ${x.sourceVlan}<small>${esc(x.sourceIp||'Entire VLAN')}</small></td><td>VLAN ${x.targetVlan}<small>${esc(x.targetIp||'Entire VLAN')}</small></td>`)).join('')),btn('Add subnet','subnet-form',`data-id="${esc(r.id)}"`)+btn('Add translation','route-form',`data-id="${esc(r.id)}"`)))
+    .join('')+state.firewalls.map(f=>panel(esc(f.name),table(['Action','Source','Destination','Protocol / port','Direction'],f.rules.map(x=>row('rule-info',`data-type="firewall" data-id="${esc(f.id)}" data-index="${x.index}"`,`<td>${badge(x.allow?'ALLOW':'DENY',x.allow?'healthy':'critical')}<small>${x.port<0?'All physical ports':'Physical port '+(x.port+1)}</small></td><td>${esc(x.source||'Any address')}</td><td>${esc(x.destination||'Any address')}</td><td>${esc(x.protocol)} / ${x.networkPort||'any'}</td><td>${x.bidirectional?'Bidirectional':'One way'}</td>`)).join('')),btn('Add rule','firewall-form',`data-id="${esc(f.id)}"`))).join('')||'<div class="empty panel">No routers or firewalls in this saved game.</div>';
+}
+function renderTopology(){
+  graph=topology(state.devices.map(d=>({...d,rackName:rack(d.rackId)?.name,customerName:customer(d.customerId)?.name})),state.links,{query});
+  return panel('Physical topology',`<div class="toolbar topology-toolbar"><input id="search" class="search" value="${esc(query)}" placeholder="Find device, IP, customer or rack" aria-label="Topology search"><div class="graph-controls" aria-label="Topology view controls"><button class="button" data-graph-control="out" aria-label="Zoom out">−</button><output data-graph-scale>100%</output><button class="button" data-graph-control="in" aria-label="Zoom in">+</button><button class="button" data-graph-control="fit">Fit view</button></div><span class="legend"><span>UTP</span><span class="fibre">Fibre</span><span class="qfibre">QFibre / QSFP</span></span></div><div id="graph-viewport" class="graph-viewport" role="region" tabindex="0" aria-label="Interactive topology. Drag to pan, wheel to zoom. Arrow keys pan; plus and minus zoom; Home fits the view."></div>`);
+}
+function modal(title,subtitle,body,footer=''){
+  $('#modal-content').innerHTML=`<div class="modal-header"><div><h2 id="modal-title">${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="close" data-action="close" aria-label="Close">×</button></div><div class="modal-body" tabindex="0">${body}</div><div class="modal-footer">${footer||btn('Close','close')}</div>`;
+  if(!$('#modal').open)$('#modal').showModal();
+  enhanceColumnTables($('#modal'),'modal:'+title+'|'+subtitle);
+}
+const detail=(label,value)=>`<div class="detail"><span>${label}</span><strong>${esc(value??'—')}</strong></div>`;
+function openDevice(id,tab='general'){
+  const d=device(id);if(!d)return;modalDevice=id;modalTab=tab;
+  const ports=state.ports.filter(p=>p.deviceId===id),connections=state.links.filter(l=>l.source===id||l.target===id);
+  const tabs=`<div class="tabs">${['general','connections',...(ports.length?['ports']:[])].map(t=>btn(t[0].toUpperCase()+t.slice(1),'device-tab',`data-tab="${t}"`,t===tab?'active':'')).join('')}</div>`;
+  let body='';
+  if(tab==='connections'&&d.kind==='server')body='<h3 class="route-heading">Customer route</h3><div id="device-route" data-server="'+esc(id)+'"></div>';
+  else if(tab==='connections')body=table(['Neighbor','Local port','Remote port','Cable','Medium','Capacity'],connections.map(l=>{
+    const source=l.source===id,peer=source?l.target:l.source,local=source?l.sourcePort:l.targetPort,remote=source?l.targetPort:l.sourcePort;
+    return row('cable',`data-id="${l.id}"`,`<td>${esc(titleOf(peer))}</td><td>${local==null?'—':local+1}</td><td>${remote==null?'—':remote+1}</td><td>#${l.id}</td><td>${esc(l.media)}</td><td>${rate(l.speedGbps)}</td>`);
+  }).join(''));
+  else if(tab==='ports')body=table(['Port','Connected device','Medium / capacity','Role','VLAN policy'],ports.map(p=>row('ports',`data-id="${esc(id)}" data-port="${p.port}"`,`<td>${p.port+1}</td><td>${esc(titleOf(p.peerId))}</td><td>${esc(p.media)} · ${rate(p.speedGbps)}</td><td>${esc(p.role)}</td><td>${esc(portSummary(p))}${p.automatic&&p.role==='access'?'<small>Automatic</small>':''}</td>`)).join(''));
+  else body=`<div class="details-grid">${detail('Location',place(d))}${detail('Customer',customer(d.customerId)?.name||'-')}${detail('IP address',ipText(d))}${detail('VLAN',d.vlan||'—')}${detail('Model',d.model||kindName(d.kind))}${detail('Hardware family',d.serverType>=0?family(d.serverType):kindName(d.kind))}<div class="detail"><span>Status</span>${powerControl(d)}</div><div class="detail"><span>EOL countdown</span>${hasLife(d)?life(d):'—'}</div>${detail('Rated service life',d.ratedSeconds?duration(d.ratedSeconds):'—')}${detail('Physical connections',connections.length)}${d.rackId?detail('Mount source',d.placementSource):''}</div>${d.placementIssue||d.placementConflict?`<div class="notice warning">${esc(d.placementIssue||'The game reports overlapping mount positions. This device is listed separately until its physical placement can be verified.')}</div>`:''}`;
+  modal(d.name,`${kindName(d.kind)} · ${id}`,tabs+body,btn('Close','close')+removeAssignmentButton(d)+(d.kind==='server'?btn('Assign customer & IP','allocate',`data-id="${esc(id)}"`,state.readOnly?'':'primary'):ports.length?btn('Manage VLAN ports','ports',`data-id="${esc(id)}"`):''));
+  paintAllocationRoute();
+}
+function openCustomer(id){const c=customer(id);if(!c)return;modal(c.name,`Customer ${c.id}`,table(['Network','VLAN','Family','Capacity'],c.scopes.map(s=>row('scope',`data-id="${c.id}" data-app="${s.appId}"`,`<td>${esc(s.cidr)}</td><td>${s.vlan}</td><td>${family(s.serverType)}</td><td>${s.capacity}</td>`)).join(''))+table(deviceHead(),deviceRows(servers().filter(d=>d.customerId===c.id))));}
+function openCable(id){const l=state.links.find(l=>l.id===Number(id));if(!l)return;const typeForm=l.media==='Unknown'||l.mediaSource==='user'?`<form id="cable-media-form" data-cable="${l.id}"><p class="muted">The game save has no reliable cable type. Record a known type here; the physical cable is unchanged.</p>${select('Cable type','medium',[['automatic','Automatic detection'],['UTP','UTP'],['Fibre','Fibre'],['QFibre','QFibre / QSFP']],l.mediaSource==='user'?l.media:'automatic')}<div id="form-error" role="alert"></div><button class="button" type="submit" ${state.readOnly?'disabled':''}>Review cable type</button></form>`:'';modal('Cable #'+l.id,`${mediumLabel(l)} · ${rate(l.speedGbps)}`,`<div class="details-grid">${detail('Source',titleOf(l.source))}${detail('Source location',place(device(l.source)||{}))}${detail('Source port',l.sourcePort==null?'—':l.sourcePort+1)}${detail('Target',titleOf(l.target))}${detail('Target location',place(device(l.target)||{}))}${detail('Target port',l.targetPort==null?'—':l.targetPort+1)}${detail('Medium',mediumLabel(l))}${detail('Type source',({game:'Game metadata',user:'Recorded by you',reel:'Cable reel',missing:'Not retained in the game save'})[l.mediaSource]||'Game metadata')}${detail('Capacity',rate(l.speedGbps))}<div class="detail"><span>Current / maximum</span><strong data-cable-rate="${l.id}">${cableRate(l)}</strong></div>${detail('Length',l.lengthMeters+' m')}${detail('LACP group',l.lacpGroup??'None')}</div>${typeForm}`,btn('Source device','device',`data-id="${esc(l.source)}"`)+btn('Target device','device',`data-id="${esc(l.target)}"`)+btn('Close','close'));}
+function openBundle(index){const e=graph?.edges[Number(index)];if(!e)return;modal('Cable connections',`${titleOf(e.a)} ↔ ${titleOf(e.b)}`,table(['Cable','Source / port','Target / port','Medium','Current / maximum'],e.links.map(l=>row('cable',`data-id="${l.id}"`,`<td>#${l.id}</td><td>${esc(titleOf(l.source))}${l.sourcePort==null?'':' · P'+(l.sourcePort+1)}</td><td>${esc(titleOf(l.target))}${l.targetPort==null?'':' · P'+(l.targetPort+1)}</td><td>${esc(mediumLabel(l))}</td><td data-cable-rate="${l.id}">${cableRate(l)}</td>`)).join('')));}
+function allocationForm(id){
+  const d=device(id);if(!d||d.kind!=='server')return;const selected=customer(d.customerId);
+  modal('Assign customer & IP',d.name,`<form id="allocate-form" data-server="${esc(id)}"><div class="form-grid"><div class="field full customer-combobox"><label for="customer-search">Customer</label><input id="customer-search" role="combobox" aria-autocomplete="list" aria-controls="customer-options" aria-expanded="false" autocomplete="off" placeholder="Search customers…" value="${esc(selected?.name||'')}" required><input type="hidden" name="customerId" id="customer-choice-value" value="${selected?.id??''}"><div id="customer-options" role="listbox" aria-label="Customers" class="customer-options" hidden></div></div><div class="full">${field('IP address','ip','','text','placeholder="Automatic if left blank" autocomplete="off" spellcheck="false"')}</div><div class="notice full">Leave the IP address blank to find the first free address, or enter a specific address. Both are checked against every server and the game’s subnet, hardware, VLAN translation and firewall rules.</div></div><div id="form-error" role="alert"></div></form>`,btn('Cancel','device',`data-id="${esc(id)}"`)+removeAssignmentButton(d)+`<button class="button primary" type="submit" form="allocate-form" ${state.readOnly?'disabled':''}>Review assignment</button>`);
+}
+function paintCustomerChoices(){
+  const input=$('#customer-search'),list=$('#customer-options');if(!input||!list)return;
+  const q=input.value.trim().toLowerCase(),items=state.customers.filter(c=>c.name.toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  list.innerHTML=items.map((c,i)=>`<button type="button" role="option" id="customer-option-${c.id}" aria-selected="${i===0}" data-action="choose-customer" data-id="${c.id}"><strong>${esc(c.name)}</strong><small>${esc(c.scopes.map(s=>s.cidr+' · VLAN '+s.vlan).join(' / '))}</small></button>`).join('')||'<p class="muted">No matching customers.</p>';
+  list.hidden=false;input.setAttribute('aria-expanded','true');if(items.length)input.setAttribute('aria-activedescendant','customer-option-'+items[0].id);else input.removeAttribute('aria-activedescendant');
+}
+function chooseCustomer(id){const c=customer(id),input=$('#customer-search');if(!c||!input)return;input.value=c.name;$('#customer-choice-value').value=c.id;input.setCustomValidity('');input.focus({preventScroll:true});$('#customer-options').hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');}
+function ruleInfo(type,id,index,vlan){
+  const r=state.routers.find(r=>r.id===id),f=state.firewalls.find(f=>f.id===id);let data,title,edit,remove;
+  if(type==='route'){data=r?.routes.find(x=>x.id===Number(index));title='VLAN translation';edit='route-form';remove='route-delete';}
+  else if(type==='subnet'){data=r?.subnets.find(s=>s.vlan===Number(vlan));title='Router subnet';remove='subnet-delete';}
+  else{data=f?.rules.find(x=>x.index===Number(index));title='Firewall rule';edit='firewall-form';remove='firewall-delete';}
+  if(!data)return;
+  modal(title,titleOf(id),`<div class="details-grid">${Object.entries(data).map(([k,v])=>detail(k.replace(/([A-Z])/g,' $1'),v===''?'Any / entire VLAN':String(v))).join('')}</div>`,btn('Close','close')+(edit?btn('Edit',edit,`data-id="${esc(id)}" data-index="${index}"`):'')+btn('Delete',remove,`data-id="${esc(id)}" data-index="${index}" data-vlan="${vlan}"`,'danger'));
+}
+function ruleForm(type,id,index){
+  const portOptions=state.ports.filter(p=>p.deviceId===id).map(p=>[p.port,`Port ${p.port+1}`]);let title,operation,body;
+  if(type==='firewall'){
+    const r=state.firewalls.find(f=>f.id===id)?.rules.find(x=>x.index===Number(index));title=r?'Edit firewall rule':'Add firewall rule';operation=r?'firewall.edit':'firewall.add';
+    body=select('Physical port','port',[[-1,'All ports'],...portOptions],r?.port??-1)+select('Action','allow',[[true,'Allow'],[false,'Deny']],r?.allow??true)+field('Source IP / CIDR','source',r?.source||'','text','placeholder="Any address"')+field('Destination IP / CIDR','destination',r?.destination||'','text','placeholder="Any address"')+select('Protocol','protocol',[['TCP','TCP'],['UDP','UDP'],['Both','TCP + UDP']],r?.protocol||'Both')+field('Network port · 0 = any','networkPort',r?.networkPort??0,'number','min="0" max="65535" required')+`<label class="check full"><input name="bidirectional" type="checkbox" ${r?.bidirectional!==false?'checked':''}>Bidirectional</label>`;
+  }else if(type==='route'){
+    const r=state.routers.find(r=>r.id===id)?.routes.find(x=>x.id===Number(index));title=r?'Edit VLAN translation':'Add VLAN translation';operation=r?'router.route.edit':'router.route.add';
+    body=field('Source VLAN','sourceVlan',r?.sourceVlan||'','number','min="1" max="4094" required')+field('Target VLAN','targetVlan',r?.targetVlan||'','number','min="1" max="4094" required')+field('Source IP / CIDR','sourceIp',r?.sourceIp||'','text','placeholder="Entire VLAN"')+field('Target IP / CIDR','targetIp',r?.targetIp||'','text','placeholder="Entire VLAN"')+'<p class="notice full">Translations also affect routers in the same ASN.</p>';
+  }else{title='Add router subnet';operation='router.subnet.add';body=field('VLAN','vlan','','number','min="1" max="4094" required')+field('Network CIDR','cidr','','text','placeholder="10.0.1.0/24" required');}
+  modal(title,titleOf(id),`<form id="rule-form" data-id="${esc(id)}" data-operation="${operation}" data-index="${index??''}"><div class="form-grid">${body}</div><div id="form-error" role="alert"></div></form>`,btn('Cancel','close')+`<button class="button primary" form="rule-form" ${state.readOnly?'disabled':''}>Review change</button>`);
+}
+function paintAllocationRoute(){
+  const host=$('#allocation-route')||$('#device-route');if(!host||!state)return;
+  if(host.closest('details:not([open])'))return;
+  const live=host.id==='device-route',current=live?currentCustomerRoute(host.dataset.server,state):null,a=live?current.route:preview?.summary?.allocation;
+  if(!a){host.textContent=current?.message||'Route is unavailable.';host.className='muted route-empty';delete host.dataset.signature;return;}
+  host.className='';
+  const route=allocationRoute(a,state),layout=live?physicalRouteLayout(route,host.clientWidth||980):routeLayout(route.nodes.length,host.clientWidth||980),byId=new Map(route.nodes.map(n=>[n.id,n]));
+  const signature=JSON.stringify([Math.round(layout.width),route,current?.message]);if(host.dataset.signature===signature)return;
+  const focused=document.activeElement?.closest('[data-route-index]')?.dataset.routeIndex;
+  const edges=route.edges.map((edge,i)=>{
+    const position=layout.edges[i],types=[...new Set(edge.links.map(mediumLabel))],medium=types.join(' + ')||'Cable data unavailable';
+    const color=types.length===1?({UTP:'#6f9ac2',Fibre:'#bd92ed',QFibre:'#edb263'})[edge.links[0]?.media]||'#9daab9':'#9daab9';
+    const capacity=edge.links.length?bundleRate(edge.links):'Unknown / Unknown',label=(edge.links.length>1?edge.links.length+' × ':'')+medium;
+    return `<g class="route-connection"><title>${esc(byId.get(edge.source).name+' → '+byId.get(edge.target).name+' · '+label+' · '+capacity)}</title><path d="${position.d}" stroke="${color}" class="route-cable"/>${position.arrow?`<polygon points="${position.arrow}" fill="${color}"/>`:''}<g class="route-edge-label"><text y="0" class="route-cable-type">${esc(label)}</text><text y="19" class="route-cable-speed">${esc(capacity)}</text></g></g>`;
+  }).join('');
+  const nodes=route.nodes.map((node,i)=>{
+    const p=layout.positions[i],vlan=node.incomingVlan==null?(node.outgoingVlan==null?'VLAN unknown':'VLAN '+node.outgoingVlan):`VLAN ${node.incomingVlan}${node.outgoingVlan==null?' → Unknown':node.incomingVlan!==node.outgoingVlan?' → '+node.outgoingVlan:''}`;
+    const attrs=node.kind==='customer'?`data-action="customer" data-id="${node.customerId}"`:device(node.id)?`data-action="device" data-id="${esc(node.id)}"`:'';
+    return `<li style="left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px"><${attrs?'button':'div'} ${attrs} class="route-node" data-route-index="${i}" title="${esc(node.name)}"><strong class="route-node-name">${esc(node.name)}</strong><span class="route-node-meta">${kindName(node.kind)} · ${esc(vlan)}</span><span class="route-node-state">${status({id:node.id,kind:node.kind,status:node.power.value})}${hasLife(node)||node.status==='broken'?`<span class="route-node-eol">EOL ${life(node)}</span>`:''}</span></${attrs?'button':'div'}></li>`;
+  }).join('');
+  host.dataset.signature=signature;
+  host.innerHTML=`${current?.message?`<p class="notice warning">${esc(current.message)}</p>`:''}<div class="route-graph-wrap"><div class="route-canvas" style="width:${layout.width}px;height:${layout.height}px"><svg class="route-connectors" viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">${edges}</svg><ol class="route-nodes" aria-label="${live?'All physical connections':'Verified route'} from customer to server">${nodes}</ol></div></div>`;
+  const labels=[...host.querySelectorAll('.route-edge-label')].map(label=>{
+    const path=label.parentNode.querySelector('path'),length=path.getTotalLength(),w=Math.max(...[...label.children].map(t=>t.getComputedTextLength()))+8,candidates=[];
+    for(const t of [.5,.3,.7,.15,.85]){const p=path.getPointAtLength(length*t);for(const dy of [0,-40,40,-20,20])for(const x of [p.x+12,p.x-w-12])candidates.push({x:Math.max(4,Math.min(layout.width-w-4,x)),y:p.y-28+dy});}
+    return {label,w,h:36,candidates};
+  });
+  const boxes=placeCableLabels(labels,layout.positions);labels.forEach((item,i)=>item.label.setAttribute('transform',`translate(${boxes[i].x+4} ${boxes[i].y+13})`));
+  if(focused!=null)host.querySelector(`[data-route-index="${Number(focused)}"]`)?.focus({preventScroll:true});
+}
+function showPreview(data){
+  preview=data;const s=data.summary;let body;
+  if(s.type==='allocation'){
+    const a=s.allocation;body=`<div class="big-ip">${esc(a.ip)}</div><div class="notice">Pending assignment. Apply the change to update the running game, then save in the game to persist it.</div><div class="details-grid">${detail('Server',titleOf(a.serverId))}${detail('Subnet',a.subnet)}${detail('Current customer',customer(s.before?.customerId)?.name||'-')}${detail('Proposed customer',customer(a.customerId)?.name)}${detail('Current IP address',s.before?.ip||'No IP assigned')}${detail('Proposed IP address',a.ip)}${detail('Customer VLAN',a.vlan)}</div><details class="route-preview-details"><summary>Validated path</summary><div id="allocation-route"></div><p>Application ports checked: ${a.ports.join(', ')} (TCP + UDP).</p></details>`;
+  }else if(s.type==='unassignment')body=`<div class="details-grid">${detail('Server',s.device)}${detail('Customer',customer(s.before.customerId)?.name||'-')}${detail('IP address',s.before.ip||'No IP assigned')}${detail('After removal','- · No IP assigned')}</div><p>The customer and IP assignment will be removed. ${s.after.automaticAccessPorts.length} automatic access ports will block all VLANs until reassigned.</p>`;
+  else body=`<div class="diff-grid"><div><h3>Current</h3><pre>${esc(JSON.stringify(s.before,null,2)??'None')}</pre></div><div><h3>Proposed</h3><pre>${esc(JSON.stringify(s.after,null,2)??'Delete')}</pre></div></div>`;
+  modal(s.type==='allocation'?'Review assignment':s.title||'Review change',s.type==='allocation'?titleOf(s.allocation.serverId)+' · Pending change':s.device||'Apply to the running game',body+'<p class="muted">This preview expires after 60 seconds. Configuration is checked again before applying.</p>',btn('Cancel','close')+btn(s.type==='unassignment'?'Remove assignment':'Apply change','apply','',s.type==='unassignment'?'power-stop':'primary'));
+  paintAllocationRoute();
+}
+function openPorts(id,selected=0){
+  const ports=state.ports.filter(p=>p.deviceId===id);if(!ports.length)return;
+  const p=ports.find(p=>p.port===Number(selected))||ports[0];portEditor={id,selected:new Set([p.port]),anchor:p.port,draft:{mode:p.mode,vlans:[...p.vlans],automatic:p.automatic&&p.role==='access'},search:''};
+  paintPorts();
+}
+function paintPorts(){
+  const e=portEditor,ports=state.ports.filter(p=>p.deviceId===e.id),selected=ports.filter(p=>e.selected.has(p.port)),expected=[...new Set(selected.map(p=>p.expectedVlan))];
+  const canAuto=selected.length>0&&selected.every(p=>p.role==='access')&&expected.length===1&&!!expected[0];
+  if(!canAuto)e.draft.automatic=false;
+  if(e.draft.automatic){e.draft.mode='allow';e.draft.vlans=[expected[0]];}
+  const grid=ports.map(p=>`<button class="port-cell ${e.selected.has(p.port)?'selected':''} ${p.role}" data-action="select-port" data-port="${p.port}" title="Port ${p.port+1} · ${esc(titleOf(p.peerId))} · ${esc(p.media)} · ${rate(p.speedGbps)}"><strong>${p.port+1}</strong><small>${p.role==='access'?'Server':p.role==='uplink'?'Uplink':'Free'}</small></button>`).join('');
+  const selectedRows=table(['Port','Connected device','Media / capacity','Current policy'],selected.map(p=>row('device',`data-id="${esc(p.peerId||e.id)}"`,`<td>${p.port+1}</td><td>${esc(titleOf(p.peerId))}</td><td>${esc(p.media)} · ${rate(p.speedGbps)}</td><td>${esc(portSummary(p))}</td>`)).join(''));
+  modal('VLAN ports',titleOf(e.id),`<div class="port-grid">${grid}</div><p class="muted">Ctrl / Shift click selects multiple ports. Changes below are staged until applied.</p>${selectedRows}<div class="port-editor"><div class="toolbar"><label class="check"><input id="automatic-policy" type="checkbox" ${e.draft.automatic?'checked':''} ${canAuto?'':'disabled'}>Follow assigned server VLAN${canAuto?' '+expected[0]:''}</label><select id="policy-mode" aria-label="Policy mode" ${e.draft.automatic?'disabled':''}>${options([['allow','Allow selected; block all other VLANs'],['deny','Block selected; allow all other VLANs']],e.draft.mode)}</select></div><div id="vlan-editor"></div></div><div id="form-error" role="alert"></div>`,btn('Close','close')+btn('Review policy','review-policy',state.readOnly||!selected.length?'disabled':'','primary'));
+  paintVlanLists();
+}
+function vlanUniverse(){
+  const e=portEditor,values=new Map((state.vlans||[]).map(v=>[v.id,v.name]));for(const v of e.draft.vlans)if(!values.has(v))values.set(v,'');
+  const search=e.search.trim().toLowerCase();if(/^\d+$/.test(search)){const id=Number(search);if(id>=1&&id<=4094&&!values.has(id))values.set(id,'');}
+  return [...values].filter(([id,name])=>!search||`${id} ${name}`.toLowerCase().includes(search)).sort((a,b)=>a[0]-b[0]);
+}
+function paintVlanLists(){
+  const e=portEditor;if(!$('#vlan-editor'))return;
+  const values=vlanUniverse(),chips=allow=>values.filter(([id])=>allows(e.draft,id)===allow).map(([id,name])=>`<button class="vlan-chip" draggable="${!e.draft.automatic}" data-action="move-vlan" data-vlan="${id}" data-allow="${!allow}" ${e.draft.automatic?'disabled':''}><strong>VLAN ${id}</strong><small>${esc(name||'Unnamed VLAN')}</small></button>`).join('');
+  const denied=e.draft.mode==='allow'?4094-e.draft.vlans.length:e.draft.vlans.length;
+  $('#vlan-editor').innerHTML=`<input id="vlan-search" class="search" value="${esc(e.search)}" placeholder="Search VLAN / customer, or enter VLAN 1–4094" aria-label="VLAN search"><p class="muted">${4094-denied} VLANs allowed · ${denied} blocked. Showing known VLANs and the ID you search for. Click or drag a VLAN to move it.</p><div class="vlan-lists"><div class="vlan-list" data-drop-allow="true"><h3>Allowed</h3><div>${chips(true)||'<p class="muted">No matching VLANs.</p>'}</div></div><div class="vlan-list" data-drop-allow="false"><h3>Blocked</h3><div>${chips(false)||'<p class="muted">No matching VLANs.</p>'}</div></div></div>`;
+}
+async function requestPreview(path,body){try{showPreview(await api(path,body));}catch(e){if($('#form-error'))$('#form-error').textContent=e.message;else toast(e.message,true);}}
+function jumpRack(id){if(page()!=='racks'){query='';location.hash='racks';render();}else if(!document.getElementById('rack-'+id)){query='';render();}$('#modal').close();const el=document.getElementById('rack-'+id);el?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});el?.classList.add('highlight');setTimeout(()=>el?.classList.remove('highlight'),2500);}
+document.addEventListener('click',async event=>{
+  const el=event.target.closest('[data-action]');if(!el||el.disabled)return;
+  const {action,id,index}=el.dataset;
+  try{
+    if(action==='close'){$('#modal').close();preview=null;}
+    else if(action==='navigate'){location.hash=el.dataset.page;}
+    else if(action==='rack')jumpRack(id);
+    else if(action==='device')openDevice(id);
+    else if(action==='choose-customer')chooseCustomer(id);
+    else if(action==='device-power'){
+      if(powerBusy.has(id))return;powerBusy.add(id);el.disabled=true;updateLive();
+      try{const result=await api('device/power',{deviceId:id,on:el.dataset.on==='true'});const d=device(id);if(d)d.status=result.status;if(page()!=='topology')mainStamp='';render();if($('#modal').open&&modalDevice===id)openDevice(id,modalTab);toast(result.auditWarning||result.message,!!result.auditWarning);}
+      finally{powerBusy.delete(id);updateLive();}
+    }
+    else if(action==='device-tab')openDevice(modalDevice,el.dataset.tab);
+    else if(action==='unassign')await requestPreview('change/preview',{operation:'server.unassign',deviceId:id});
+    else if(action==='customer')openCustomer(id);
+    else if(action==='scope'){const s=customer(id)?.scopes.find(s=>s.appId===Number(el.dataset.app));if(s)modal('Contract network',customer(id).name,`<div class="details-grid">${detail('Network',s.cidr)}${detail('VLAN',s.vlan)}${detail('Hardware family',family(s.serverType))}${detail('Capacity',s.capacity)}</div>`);}
+    else if(action==='cable')openCable(id);
+    else if(action==='bundle')openBundle(index);
+    else if(action==='graph-node'){const n=graph.nodes.find(n=>n.id===id);if(n?.kind==='customer'&&n.customerId>=0)openCustomer(n.customerId);else if(n?.kind==='rack')jumpRack(id.slice(5));else openDevice(id);}
+    else if(action==='allocate')allocationForm(id);
+    else if(action==='rule-info')ruleInfo(el.dataset.type,id,index,el.dataset.vlan);
+    else if(action.endsWith('-form'))ruleForm(action.replace('-form',''),id,index);
+    else if(action.endsWith('-delete')){const type=action.replace('-delete','');await requestPreview('change/preview',{deviceId:id,operation:type==='subnet'?'router.subnet.delete':type==='route'?'router.route.delete':'firewall.delete',index:Number(index),routeId:Number(index),vlan:Number(el.dataset.vlan)});}
+    else if(action==='ports')openPorts(id,el.dataset.port);
+    else if(action==='select-port'){
+      const e=portEditor,n=Number(el.dataset.port);
+      if(event.shiftKey){for(let i=Math.min(e.anchor,n);i<=Math.max(e.anchor,n);i++)e.selected.add(i);}
+      else if(event.ctrlKey||event.metaKey){if(e.selected.has(n))e.selected.delete(n);else e.selected.add(n);e.anchor=n;}
+      else{e.selected=new Set([n]);e.anchor=n;const p=state.ports.find(p=>p.deviceId===e.id&&p.port===n);e.draft={mode:p.mode,vlans:[...p.vlans],automatic:p.automatic&&p.role==='access'};}
+      paintPorts();
+    }else if(action==='move-vlan'){portEditor.draft=moveVlan(portEditor.draft,Number(el.dataset.vlan),el.dataset.allow==='true');paintVlanLists();}
+    else if(action==='review-policy'){const e=portEditor;await requestPreview('change/preview',{operation:'port.policy',deviceId:e.id,ports:[...e.selected],...e.draft});}
+    else if(action==='apply'){
+      if(!preview)return;el.disabled=true;
+      try{const result=await api('apply',{ticket:preview.ticket});preview=null;$('#modal').close();toast(result.message||'Applied.');mainStamp='';await poll();}
+      catch(e){toast(e.message,true);el.disabled=false;}
+    }
+  }catch(e){toast(e.message,true);}
+});
+document.addEventListener('focusin',event=>{if(event.target.id==='customer-search')paintCustomerChoices();});
+document.addEventListener('toggle',event=>{if(event.target.matches?.('.route-preview-details')&&event.target.open)paintAllocationRoute();},true);
+document.addEventListener('pointerdown',event=>{if(!event.target.closest('.customer-combobox')&&$('#customer-options')){$('#customer-options').hidden=true;$('#customer-search').setAttribute('aria-expanded','false');}});
+document.addEventListener('keydown',event=>{
+  if(event.target.id==='customer-search'){
+    const input=event.target,list=$('#customer-options');
+    if(['ArrowDown','ArrowUp'].includes(event.key)){
+      event.preventDefault();if(list.hidden)paintCustomerChoices();const items=[...list.querySelectorAll('[role="option"]')];if(!items.length)return;
+      let index=items.findIndex(o=>o.getAttribute('aria-selected')==='true');index=(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+      items.forEach((o,i)=>o.setAttribute('aria-selected',String(i===index)));input.setAttribute('aria-activedescendant',items[index].id);items[index].scrollIntoView({block:'nearest'});return;
+    }
+    if(event.key==='Enter'&&!list.hidden){event.preventDefault();const item=list.querySelector('[aria-selected="true"]');if(item)chooseCustomer(item.dataset.id);return;}
+    if(event.key==='Escape'&&!list.hidden){event.preventDefault();event.stopPropagation();list.hidden=true;input.setAttribute('aria-expanded','false');return;}
+  }
+  if(event.target.id==='rack-search'&&event.key==='Enter'){event.preventDefault();const q=query.trim().toLowerCase(),found=state.racks.find(r=>r.name.toLowerCase()===q)||state.racks.find(r=>r.name.toLowerCase().includes(q));if(found)jumpRack(found.id);return;}const el=event.target.closest('tr[data-action],g[data-action]');if(el&&event.target===el&&['Enter',' '].includes(event.key)){event.preventDefault();el.dispatchEvent(new MouseEvent('click',{bubbles:true}));}
+});
+document.addEventListener('submit',async event=>{
+  const form=event.target;if(!['allocate-form','rule-form','cable-media-form'].includes(form.id))return;event.preventDefault();
+  const button=document.querySelector(`button[form="${form.id}"]`)||form.querySelector('button[type="submit"]');button.disabled=true;
+  try{
+    const data=Object.fromEntries(new FormData(form));
+    if(form.id==='allocate-form'){
+      if(data.customerId===''||!customer(data.customerId)){$('#form-error').textContent='Choose a customer from the list.';return;}
+      await requestPreview('allocate/preview',{serverId:form.dataset.server,customerId:Number(data.customerId),ip:(data.ip||'').trim()});
+    }
+    else if(form.id==='cable-media-form')await requestPreview('change/preview',{operation:'cable.media',cableId:Number(form.dataset.cable),medium:data.medium});
+    else{
+      for(const key of ['port','networkPort','sourceVlan','targetVlan','vlan'])if(key in data)data[key]=Number(data[key]);
+      data.allow=data.allow==='true';data.bidirectional=form.elements.bidirectional?.checked||false;data.operation=form.dataset.operation;data.deviceId=form.dataset.id;
+      if(form.dataset.index!==''){data.index=Number(form.dataset.index);data.routeId=Number(form.dataset.index);}
+      await requestPreview('change/preview',data);
+    }
+  }finally{if(button.isConnected)button.disabled=false;}
+});
+document.addEventListener('input',event=>{
+  const el=event.target;
+  if(el.id==='search'||el.id==='rack-search'){const pos=el.selectionStart,id=el.id;query=el.value;render();const next=document.getElementById(id);next?.focus({preventScroll:true});next?.setSelectionRange(pos,pos);}
+  else if(el.id==='vlan-search'){const pos=el.selectionStart;portEditor.search=el.value;paintVlanLists();$('#vlan-search').focus();$('#vlan-search').setSelectionRange(pos,pos);}
+  else if(el.id==='customer-search'){const matches=state.customers.filter(c=>c.name.toLowerCase()===el.value.trim().toLowerCase());$('#customer-choice-value').value=matches.length===1?matches[0].id:'';el.setCustomValidity(matches.length===1?'':'Choose a customer from the list.');paintCustomerChoices();}
+});
+document.addEventListener('change',event=>{
+  const el=event.target;
+  if(el.id==='kind-filter'){kindFilter=el.value;render();}else if(el.id==='customer-filter'){customerFilter=el.value;render();}
+  else if(el.id==='expanded'){expanded=el.checked;render();}
+  else if(el.id==='automatic-policy'){portEditor.draft.automatic=el.checked;paintPorts();}
+  else if(el.id==='policy-mode'){const blocked=new Set(portEditor.draft.vlans),old=portEditor.draft.mode;portEditor.draft={mode:el.value,automatic:false,vlans:old===el.value?[...blocked]:Array.from({length:4094},(_,i)=>i+1).filter(v=>!blocked.has(v))};paintVlanLists();}
+});
+document.addEventListener('dragstart',event=>{const el=event.target.closest('[data-vlan]');if(!el||portEditor?.draft.automatic){event.preventDefault();return;}event.dataTransfer.setData('text/plain',el.dataset.vlan);event.dataTransfer.effectAllowed='move';});
+document.addEventListener('dragover',event=>{if(event.target.closest('[data-drop-allow]')&&!portEditor?.draft.automatic){event.preventDefault();event.dataTransfer.dropEffect='move';}});
+document.addEventListener('drop',event=>{const target=event.target.closest('[data-drop-allow]');if(!target||portEditor?.draft.automatic)return;event.preventDefault();const vlan=Number(event.dataTransfer.getData('text/plain'));if(Number.isInteger(vlan)&&vlan>=1&&vlan<=4094){portEditor.draft=moveVlan(portEditor.draft,vlan,target.dataset.dropAllow==='true');paintVlanLists();}});
+$('#export').addEventListener('click',()=>{if(!state?.ready)return;const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='rackpilot-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);});
+window.addEventListener('hashchange',()=>{query='';mainStamp='';render();});
+window.addEventListener('focus',poll);
+window.addEventListener('resize',paintAllocationRoute);
+poll();setInterval(()=>{if(!document.hidden)poll();},1000);
