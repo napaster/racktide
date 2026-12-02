@@ -60,8 +60,8 @@ try {
  if($commit.sha -cnotmatch '^[a-f0-9]{40}$'){throw 'Invalid release source commit.'}
  $comparison=Get-PublicGitHub ('compare/'+$commit.sha+'...main')
  if($comparison.status -notin @('ahead','identical')){throw 'Release source is not an ancestor of main.'}
- $runs=Get-PublicGitHub ('actions/workflows/ci.yml/runs?head_sha='+$commit.sha+'&per_page=100')
- if(!@($runs.workflow_runs | Where-Object {$_.event -eq 'push' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $commit.sha -and $_.conclusion -eq 'success'}).Count){throw 'A successful main-branch Checks workflow is required for the release source.'}
+ $runs=Get-PublicGitHub 'actions/workflows/ci.yml/runs?per_page=100'
+ if(!(Test-WorkshopMainChecks $runs.workflow_runs $commit.sha)){throw 'A successful main-branch Checks workflow is required for the release source (push or manual dispatch).'}
  $packages=@($catalog.mods | ForEach-Object {@{mod=$_;package=(Get-WorkshopPackageAsset $release $_)}})
  $sumsAssets=@($release.assets | Where-Object {$_.name -ceq 'SHA256SUMS.txt'})
  if($sumsAssets.Count -ne 1 -or $sumsAssets[0].size -gt 64KB){throw 'Release must include one bounded SHA256SUMS.txt.'}

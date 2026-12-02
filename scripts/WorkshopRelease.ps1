@@ -3,6 +3,14 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 
+function Test-WorkshopMainChecks($Runs,[string]$Commit) {
+ if($Commit -cnotmatch '^[a-f0-9]{40}$'){return $false}
+ return @($Runs | Where-Object {
+  $_.name -ceq 'Checks' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' -and
+  $_.event -cin @('push','workflow_dispatch') -and $_.head_branch -ceq 'main' -and $_.head_sha -ceq $Commit
+ }).Count -gt 0
+}
+
 function Get-WorkshopTextHash([string]$Text) {
  $sha=[Security.Cryptography.SHA256]::Create()
  try {return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','')}
