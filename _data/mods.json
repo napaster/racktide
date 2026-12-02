@@ -1,0 +1,30 @@
+{
+  "appId": 4170200,
+  "repository": "tokrist/racktide",
+  "mods": [
+    {
+      "id": "console",
+      "name": "RackTide Console",
+      "version": "0.2.12",
+      "project": "src/Console/RackPilot.csproj",
+      "assembly": "RackPilot.dll",
+      "workshopId": "3849340077"
+    },
+    {
+      "id": "swap",
+      "name": "RackTide Swap",
+      "version": "1.0.2",
+      "project": "src/Swap/QuickSwap.csproj",
+      "assembly": "QuickSwap.dll",
+      "workshopId": "3849340577"
+    },
+    {
+      "id": "cableflow",
+      "name": "RackTide CableFlow",
+      "version": "2.0.0",
+      "project": "src/CableFlow/RackAutoCable.Fix.csproj",
+      "assembly": "RackAutoCable.Fix.dll",
+      "workshopId": "3849340673"
+    }
+  ]
+}

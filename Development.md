@@ -1,0 +1,27 @@
+---
+layout: default
+title: Development
+permalink: /Development/
+---
+# Contributing
+
+Use the issue forms for reproducible bugs and feature proposals. State the affected mod, its version, game version, MelonLoader version and relevant other mods. Include steps and the smallest useful excerpt of `MelonLoader/Latest.log`; remove personal paths and never include tokens, browser profiles or an entire game installation.
+
+## Development setup
+
+- .NET SDK 8, Node.js 24 and PowerShell 7.
+- For native builds: an owned Data Center installation with MelonLoader-generated interop assemblies.
+- `./scripts/Test.ps1 -PortableOnly` runs the game-independent C# checks and JavaScript checks.
+- `./scripts/Test.ps1 -GameRoot <path>` additionally compiles all three mods and checks CableFlow against the installed RackAutoCable binary.
+- `./scripts/Build.ps1 -GameRoot <path>` makes separate release ZIPs and Workshop content folders under ignored `artifacts/`.
+
+Interop assemblies and third-party mod DLLs must never be committed. CI runs portable tests and compiles the window helper. Full game builds and native checks happen locally against licensed game files; record that distinction in PRs and releases.
+
+## Changes
+
+Keep the mods independent. Preserve the legacy DLL names, namespaces and preference/data paths unless an explicit migration is supplied. Do not add recurring scene-wide searches or main-thread JSON encoding to Console. Native UI setters can have side effects: inspect their behavior before using them for read-only validation.
+
+Fixes should describe the trigger, observed result and intended result. Add a regression check when it can catch the bug meaningfully. Run checks appropriate to the changed code. For game writes, test on a backed-up save and restore temporary assignments, policies, power and payment state.
+
+Submit a focused pull request with validation evidence and known limitations. Update `CHANGELOG.md`, the affected mod version and `mods.json` together. Maintainers review before merge; the CI token has read-only repository permissions.
+
