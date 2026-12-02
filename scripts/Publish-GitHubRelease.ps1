@@ -7,8 +7,8 @@ Push-Location $rackTideRoot
 try {
  if(git status --porcelain){throw 'Commit reviewed source before publishing.'}
  $rackTideCommit=git rev-parse HEAD
- $rackTideRuns=Invoke-RackTideGitHub ('repos/tokrist/racktide/actions/runs?head_sha='+$rackTideCommit+'&per_page=50')
- if(!@($rackTideRuns.workflow_runs|Where-Object {$_.name -eq 'Checks' -and $_.conclusion -eq 'success' -and $_.event -eq 'push' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $rackTideCommit}).Count){throw 'Successful push-to-main Checks workflow required for this source commit.'}
+ $rackTideRuns=Invoke-RackTideGitHub 'repos/tokrist/racktide/actions/workflows/ci.yml/runs?per_page=100'
+ if(!(Test-WorkshopMainChecks $rackTideRuns.workflow_runs $rackTideCommit)){throw 'Successful main-branch Checks workflow required for this source commit (push or manual dispatch).'}
  $rackTideFolder=Join-Path $rackTideRoot 'artifacts/release'
  $rackTideSums=Read-WorkshopChecksums (Get-Content -LiteralPath (Join-Path $rackTideFolder 'SHA256SUMS.txt') -Raw)
  $rackTideExpected=@((Get-Content -LiteralPath (Join-Path $rackTideRoot 'mods.json') -Raw | ConvertFrom-Json).mods | ForEach-Object {$_.name.Replace(' ','-')+'-'+$_.version+'.zip'})
