@@ -1,0 +1,62 @@
+// The forms are request adapters. The physical map and inspector are the UI.
+(() => {
+  'use strict';
+  const root=document.createElement('div');root.id='visual-workspace';
+  root.innerHTML=`<div class="canvas-toolbar"><div><strong id="canvas-step">Cabling workspace</strong><span id="canvas-hint">Select a rack or overhead piece.</span></div><input id="canvas-search" type="search" placeholder="Find rack, device or overhead…" aria-label="Find rack, device or overhead"><div class="canvas-controls"><button data-canvas="back" hidden>← Back</button><button data-canvas="out" aria-label="Zoom out cabling map">−</button><output id="canvas-scale">100%</output><button data-canvas="in" aria-label="Zoom in cabling map">+</button><button data-canvas="fit">Fit view</button></div></div><div class="canvas-layout"><div class="canvas-surface"><svg id="wiring-canvas" tabindex="0" role="group" aria-label="Interactive physical floor plan. Select a rack for ports or an overhead piece for lanes. Drag to pan, wheel to zoom; Escape returns to the overview."></svg><div class="canvas-key"><span class="key-source">● From / Reference</span><span class="key-target">● To</span><span id="canvas-wire-count"></span></div></div><aside class="canvas-inspector" aria-label="Cabling selection"><div id="canvas-selection"></div><div id="canvas-equipment"></div><div id="canvas-actions"></div><div id="canvas-overhead" hidden></div></aside></div>`;
+  $('#wiring>.workflow-tabs').after(root);$('#wiring>.workflow-tabs').hidden=true;
+  const selection=$('#canvas-selection'),equipment=$('#canvas-equipment'),actions=$('#canvas-actions');
+  const overheadEditor=$('#section-editor').closest('article');$('#canvas-overhead').append(overheadEditor);
+  let selectedRack='',reference='',target='',peerKey='',role='a',a='',b='',search='',deviceQuery='',expandedDevice='';
+  const tf=()=>$('#template-form'),wf=()=>$('#wire-form');
+  const kind=d=>d.kind[0].toUpperCase()+d.kind.slice(1);
+  const entityForDevice=id=>{const d=nodes().get(id);return d?.rackId||'@'+id;};
+  const entities=()=>[...(world?.racks||[]),...(world?.devices||[]).filter(d=>!d.rackId).map(d=>({id:'@'+d.id,name:d.name,position:d.position,external:true}))];
+  function popup(id,title){const dialog=document.createElement('dialog');dialog.id=id;dialog.className='workspace-dialog';dialog.innerHTML='<div class="dialog-header"><h2>'+title+'</h2><button type="button" data-dismiss="'+id+'" aria-label="Close '+title+'">×</button></div><div class="workspace-dialog-body"></div>';document.body.append(dialog);return dialog;}
+  const planDialog=popup('plan-dialog','Review wiring'),styleDialog=popup('style-dialog','Cable style'),draftDialog=popup('draft-dialog','Connections');
+  planDialog.querySelector('.workspace-dialog-body').append($('#plan'));
+  function showPlan(){if(state.plan&&!planDialog.open)planDialog.showModal();if(!state.plan&&planDialog.open)planDialog.close();}
+  function showOverhead(value){root.classList.toggle('editing-overhead',value);$('#canvas-overhead').hidden=!value;root.querySelector('[data-canvas=back]').hidden=!value;$('#canvas-step').textContent=value?'Overhead lanes':a?'Choose destination port':'Cabling workspace';$('#canvas-hint').textContent=value?'Select a numbered lane. Esc returns to the overview.':'Select a rack for ports or an overhead piece for lane rules.';}
+  function paintSelection(){
+    const pick=(end,label,id)=>`<button type="button" class="pick-card ${role===end?'picking':''}" data-pick="${end}"><small>${label}</small><strong>${esc(id?portName(id):'Select a physical port')}</strong></button>`;
+    const preset=state.presets?.find(p=>p.id===wf().preset.value);
+    selection.innerHTML=`<h2>Connect equipment</h2><div class="endpoint-choices">${pick('a','From',a)}${pick('b','To',b)}</div><button id="visual-style" class="style-choice">${esc(preset?.name||wf().medium.value)} · ${esc(wf().color.value)} · ${esc(wf().elements.role.value==='Any'?'Shared':wf().elements.role.value)}</button>`;
+    styleDialog.querySelector('.workspace-dialog-body').innerHTML=`<div class="medium-buttons" role="group" aria-label="Cable role">${[['Any','Shared'],['Primary','Primary'],['Backup','Backup']].map(([value,label])=>`<button data-wire-role="${value}" aria-pressed="${wf().elements.role.value===value}">${label}</button>`).join('')}</div><div class="preset-palette">${(state.presets||[]).map(p=>`<button type="button" data-palette="${esc(p.id)}" class="${wf().preset.value===p.id?'selected':''}" aria-label="${esc(p.name)}"><i data-color="${esc(p.color)}"></i><span>${esc(p.name)}<small>${esc(p.medium)} · ${esc(p.role||'Shared')}</small></span></button>`).join('')}</div><label class="custom-color">Custom color<input id="visual-color" type="color" value="${esc(wf().color.value)}"></label><div class="medium-buttons" role="group" aria-label="Cable medium">${['UTP','Fibre','QFibre'].map(m=>`<button data-medium="${m}" aria-pressed="${wf().medium.value===m}">${m}</button>`).join('')}</div>`;
+    draftDialog.querySelector('.workspace-dialog-body').innerHTML=`<div class="visual-draft">${draft.map((w,i)=>`<div><span class="swatch" data-color="${esc(w.color)}"></span><span>${esc(portName(w.a))}<small>→ ${esc(portName(w.b))}</small></span><button data-route-draft="${i}" aria-label="Choose route for connection ${i+1}">Route</button><button data-remove="${i}" aria-label="Remove connection ${i+1}">×</button></div>`).join('')}</div>`;
+    actions.innerHTML=`${draft.length?`<button id="visual-drafts">${draft.length} connections</button><button id="visual-review-custom" class="primary-action" ${state.busy?'disabled':''}>Review wiring</button>`:''}<button id="visual-add" class="primary-action" ${!a||!b||a===b||state.busy?'disabled':''}>Add connection</button>`;
+    document.querySelectorAll('#style-dialog [data-color],#draft-dialog [data-color]').forEach(n=>{if(/^#[0-9a-f]{6}$/i.test(n.dataset.color))n.style.backgroundColor=n.dataset.color;});
+  }
+  function paintEquipment(){
+    const entity=entities().find(r=>r.id===selectedRack);
+    if(!entity){equipment.innerHTML='<div class="selection-empty">Select a rack on the map to inspect its devices and ports.</div>';return;}
+    const items=world.devices.filter(d=>d.rackId===selectedRack||'@'+d.id===selectedRack).sort((a,b)=>b.position.y-a.position.y||a.name.localeCompare(b.name,undefined,{numeric:true}));
+    const allowed=role==='peer'?new Set([...tf().querySelector(`[data-peer="${CSS.escape(peerKey)}"]`)?.options||[]].map(o=>o.value)):null;
+    const ref=world.racks.find(r=>r.id===reference);
+    const peers=[...tf().querySelectorAll('[data-peer]')];
+    equipment.innerHTML=`<h3>${esc(entity.name)}</h3>${entity.external?'':`<div class="rack-copy-actions"><button id="visual-reference">${selectedRack===reference?'Clear reference':'Use as wiring reference'}</button>${ref&&selectedRack!==reference?`<button id="visual-copy-target">Copy ${esc(ref.name)} wiring here</button>`:''}</div>`}${reference&&target?`<details class="copy-peer-options"><summary>Distribution switches · ${esc(ref?.name)} → ${esc(world.racks.find(r=>r.id===target)?.name)}</summary>${peers.map(s=>`<button type="button" class="pick-card" data-pick-peer="${esc(s.dataset.peer)}"><small>${esc(nodes().get(s.dataset.peer)?.name)}</small><strong>${esc(nodes().get(s.value)?.name||'Select switch on map')}</strong></button>`).join('')}<button id="visual-review-template" ${state.busy?'disabled':''}>Review copied wiring</button></details>`:''}<input id="canvas-device-search" type="search" placeholder="Find device…" aria-label="Find device in selected rack" value="${esc(deviceQuery)}"><div class="equipment-list">${items.map(d=>`<details class="equipment-card" data-equipment="${esc(d.id)}" data-equipment-search="${esc((d.name+' '+d.model).toLowerCase())}" ${expandedDevice===d.id?'open':''} ${deviceQuery&&!(d.name+' '+d.model).toLowerCase().includes(deviceQuery)?'hidden':''}><summary><strong>${esc(d.name)}</strong><small>${esc(kind(d))} · ${esc(d.model)}</small></summary>${role==='peer'?`<button data-choose-peer="${esc(d.id)}" ${allowed?.has(d.id)?'':'disabled'}>Use switch</button>`:`<div class="physical-ports">${world.ports.filter(p=>p.deviceId===d.id).sort((a,b)=>a.index-b.index).map(p=>`<button type="button" class="port port-${p.medium.toLowerCase()} ${p.id===a?'source':''} ${p.id===b?'target':''}" data-choose-port="${esc(p.id)}" ${p.cableId>=0||draft.some(w=>w.a===p.id||w.b===p.id)?'disabled':''} aria-label="${esc(d.name)} port ${p.index+1}, ${esc(p.medium)}${p.cableId>=0?', occupied':''}" title="${esc(p.medium)} · ${p.speed*5} Gbps${p.cableId>=0?' · Cable #'+p.cableId:''}">${p.index+1}</button>`).join('')}</div>`}</details>`).join('')||'<p class="muted">This rack is empty.</p>'}</div>`;
+  }
+  function refresh(){if(!world)return;paintSelection();paintEquipment();showOverhead(!!selectedSection);window.CableFlowOverhead?.render();}
+  function pickRack(id){if(!entities().some(r=>r.id===id))return;window.CableFlowOverhead?.clear(false);if(selectedRack!==id){deviceQuery='';expandedDevice='';}selectedRack=id;refresh();}
+  const onClick=guard(async e=>{
+    const el=e.target.closest('button');if(!el||el.disabled)return;
+    if(el.dataset.pick){role=el.dataset.pick;peerKey='';refresh();}
+    if(el.id==='visual-reference'){reference=reference===selectedRack?'':selectedRack;target='';if(reference){tf().referenceRack.value=reference;peerMapping();}refresh();}
+    if(el.id==='visual-copy-target'){target=selectedRack;tf().targetRack.value=target;refresh();equipment.querySelector('.copy-peer-options').open=true;}
+    if(el.dataset.pickPeer){role='peer';peerKey=el.dataset.pickPeer;selectedRack='';refresh();}
+    if(el.dataset.choosePeer){const select=tf().querySelector(`[data-peer="${CSS.escape(peerKey)}"]`);if(select&&[...select.options].some(o=>o.value===el.dataset.choosePeer)){select.value=el.dataset.choosePeer;role=a?'b':'a';peerKey='';refresh();}}
+    if(el.dataset.choosePort){const p=ports().get(el.dataset.choosePort);if(!p||p.cableId>=0)return;const end=role==='b'?'b':'a';if(end==='a')a=p.id;else b=p.id;wf()[end+'Device'].value=p.deviceId;populatePorts(end);wf()[end+'Port'].value=p.id;if(end==='a')role='b';refresh();}
+    if(el.dataset.palette){styleDialog.close();const p=state.presets.find(p=>p.id===el.dataset.palette);wf().preset.value=p.id;wf().medium.value=p.medium;wf().reference.value='';populateStyles();wf().color.value=p.color;wf().elements.role.value=p.role||'Any';refresh();}
+    if(el.dataset.wireRole){wf().elements.role.value=el.dataset.wireRole;refresh();}
+    if(el.dataset.medium){wf().medium.value=el.dataset.medium;wf().preset.value='';populateStyles();refresh();}
+    if(el.id==='visual-review-template'){if(reference&&target)tf().requestSubmit();}
+    if(el.id==='visual-add'){wf().requestSubmit();a='';b='';role='a';refresh();}
+    if(el.id==='visual-review-custom'){draftDialog.close();await post('preview',{wires:draft});}
+    if(el.id==='visual-style')styleDialog.showModal();if(el.id==='visual-drafts')draftDialog.showModal();if(el.dataset.dismiss)document.getElementById(el.dataset.dismiss)?.close();
+    if(el.dataset.canvas){const map=window.CableFlowOverhead;if(el.dataset.canvas==='fit')map?.fit();else if(el.dataset.canvas==='back')map?.clear();else map?.zoom(el.dataset.canvas==='in'?1.25:.8);}
+  });
+  for(const node of [root,styleDialog,draftDialog,planDialog])node.addEventListener('click',onClick);
+  const onInput=e=>{if(e.target.id==='visual-color'){wf().color.value=e.target.value;wf().preset.value='';}if(e.target.id==='canvas-search'){search=e.target.value.trim().toLowerCase();window.CableFlowOverhead?.render();}if(e.target.id==='canvas-device-search'){deviceQuery=e.target.value.trim().toLowerCase();equipment.querySelectorAll('[data-equipment]').forEach(n=>n.hidden=!n.dataset.equipmentSearch.includes(deviceQuery));}};
+  root.addEventListener('input',onInput);styleDialog.addEventListener('input',onInput);
+  equipment.addEventListener('toggle',e=>{if(e.target.matches('[data-equipment]')&&e.target.open){expandedDevice=e.target.dataset.equipment;equipment.querySelectorAll('[data-equipment]').forEach(n=>{if(n!==e.target)n.open=false;});}},true);
+  document.addEventListener('click',e=>{if(e.target.closest('[data-remove]'))queueMicrotask(refresh);});
+  window.CableFlowWorkspace={refresh,showPlan,showOverhead,pickRack,selection:()=>({selectedRack,reference,target,a,b,search,entities:entities()})};refresh();
+})();

@@ -1,14 +1,14 @@
-# RackTide CableFlow 2.0.0
+# RackTide CableFlow 3.0.0
 
-Initial native placement and save/reload validation passed on an isolated copy; see Verification below for scope and compatibility limits.
+The planner is hosted inside Console → Cabling. RackTide Console 0.3 or newer is required.
 
-CableFlow plans and builds physical game cables using existing wiring as a reference. It supports servers, rack switches, distribution switches, routers, firewalls, patch panels and customer/Internet panels. MelonLoader is required; the original RackAutoCable, Console, AutoSfp and IPAM are not required.
+CableFlow plans and builds physical game cables using existing wiring as a reference. It supports servers, rack switches, distribution switches, routers, firewalls, patch panels and customer/Internet panels. MelonLoader and Console 0.3+ are required; original RackAutoCable, AutoSfp and IPAM are not required.
 
 ## Use
 
-1. Load a single-player saved game and press **F9**, or open `http://127.0.0.1:8179/`. `RackTide.CableFlow.PlannerKey` changes the key; F8 remains available to Swap.
-2. Select a reference rack and target rack. Confirm the remote distribution peers before reviewing the copied wiring. Network equipment must have matching port layouts; server generations and counts may differ when the hardware family and server ports match.
-3. Alternatively, add any endpoint/port pairs. Choose a cable preset or explicit medium and color; a reference cable is optional. Its speed requirement and holder-side preference are retained when used. Empty SFP cages can receive compatible Fibre or copper modules.
+1. Load a single-player saved game and open **Console → Cabling**, or press **F9** to select it in the same managed Console window. `RackTide.CableFlow.PlannerKey` changes the key; F8 remains available to Swap.
+2. Select a rack on the **Workspace** map. Its inspector shows real devices and physical ports. Click the source and destination ports, choose a preset or medium/color/role, then **Add connection**. Occupied and already drafted ports are disabled. Drag to pan, wheel to zoom, or use the keyboard controls.
+3. To copy an existing pattern, select its rack and choose **Use as wiring reference**, then select another rack and **Copy wiring here**. Review the distribution peers or remap a peer by selecting its rack and compatible switch. Network equipment must have matching port layouts; server generations and counts may differ when the hardware family and ports match. Select an overhead piece on the same map to zoom into its numbered lanes. **Esc** clears the overhead selection and restores the previous map view. Empty SFP cages can receive compatible modules when the reviewed plan requires them.
 4. Review the cable routes, ports, new modules and maximum price. **Apply wiring** rechecks the physical inventory. Preview expires after 90 seconds; changed equipment or policies require a new preview.
 5. Save in the game to persist completed cabling.
 
@@ -29,15 +29,15 @@ Choose **Choose route** beside a draft connection, or **Edit route** in a previe
 | QSFP Primary | QFibre | `#FF00D4` |
 | QSFP Backup | QFibre | `#FFC300` |
 
-Primary and Backup are style names, not claims that a link is logically redundant. Distribution peer, port, cable count and network configuration determine the physical and logical topology. Existing cables are not recolored by preset edits.
+Primary and Backup are routing roles: the planner keeps them on matching reserved lanes, or shared lanes. Templates infer the role from an unambiguous medium/color preset; custom connections choose it explicitly. Legacy default presets acquire their named role on upgrade. Conflicting presets with the same medium/color require an explicit choice. These roles do not prove that a link is logically redundant. Distribution peer, port, cable count and network configuration determine the physical and logical topology. Existing cables are not recolored by preset edits.
 
 ## Overhead rules
 
-Select a physical overhead section from the map or searchable list. Enable the allowed **UTP**, **Fibre**, **QFibre**, **Customer** and **Internal** categories, then save. Unconfigured sections initially permit all categories; unchecking every medium or both classes blocks new planned cables on that section. Rules affect future plans and do not remove existing cables.
+Select a physical overhead piece from the map or searchable list; the map zooms to it. Click a parallel line or its Lane button to set a rule for that lane. **Piece default** applies to lanes without an override; **Use piece default** removes a lane override. The height filter separates stacked trays. Names appear on hover rather than covering the overview. Enable the allowed **UTP**, **Fibre**, **QFibre**, **Customer** and **Internal** categories, then save. Unconfigured sections initially permit all categories; unchecking every medium or both classes blocks new planned cables on that section. Rules affect future plans and do not remove existing cables. Routing checks each lane's real anchors, including exact manual routes. Specific lane rules override the piece default. Each lane also selects Shared, Primary or Backup. Shared permits any cable role; reserved lanes reject unclassified or mismatched cables. Preset role and medium/color travel with custom connections and copied template previews.
 
 **Customer** means a cable with a physical customer wall-panel endpoint. A server assignment or customer VLAN does not change an internal cable into a customer wall lead. Internet panel leads are internal for this classification.
 
-Rules persist in `UserData/RackTide/CableFlow/overhead-rules.json`. Section IDs are derived from scene, physical section name and position; moving or replacing a section may leave an unmatched rule. The UI lists unmatched saved rules for review. Automatic routes use actual holder anchors, same-section collinear neighbors, touching joins, proven cable paths and short demonstrated rack-to-rail transitions. A prohibited or disconnected automatic route fails rather than inventing a straight cable. The map can explicitly define a complete physical route for new layouts.
+Rules persist in `UserData/RackTide/CableFlow/overhead-rules.json`. Section IDs are derived from scene, physical section name and position. Lane IDs also include their actual anchor identities; moving or replacing a section may leave an unmatched rule. The UI lists unmatched saved rules for review. Automatic routes use actual holder anchors, same-section collinear neighbors, touching joins, proven cable paths and short demonstrated rack-to-rail transitions. A prohibited or disconnected automatic route fails rather than inventing a straight cable. The map can explicitly define a complete physical route for new layouts.
 
 ## Execution and compatibility
 
@@ -45,12 +45,14 @@ Unity reads and writes run on the game thread. Inventory capture is requested by
 
 The quote includes compatible modules and a 5% cable-length allowance. Completed cable length is charged at the captured game reel price, capped by the reviewed quote. Modules are charged after confirmed insertion. `wiring-*.jsonl` records operations locally. **Stop** cancels remaining work; completed wires and purchased modules remain. Failures are not retried automatically, because a native call may already have changed game state.
 
+The Console hosts the planner under `http://127.0.0.1:8178/cableflow/`, with the same loopback Host/Origin checks and a separate mutation token. No second listener or standalone browser window is opened. Its theme follows Console, and switching Console pages retains the draft and map cameras. Overview and overhead maps support drag, wheel zoom, keyboard pan/zoom and Fit view.
+
 The original DLL name `RackAutoCable.Fix.dll` is retained for upgrade compatibility. If original RackAutoCable is installed, its J handler is disabled by default to avoid two competing cable builders. Set `RackTide.CableFlow.EnableLegacyRackAutoCable=true` in MelonLoader preferences to keep it; the previous sliced insertion/performance fix then remains active. CableFlow itself does not need that mod.
 
 Co-op and the designer room are read-only for automatic placement. Firewall, router, VLAN and LACP configuration are not edited by this planner; installed game/native automation handles those separately. CableFlow copies physical cable count and layout, not arbitrary network configuration.
 
 ## Verification
 
-Portable planner checks cover overhead restrictions, automatic and exact manual routes, saved-trace recovery, preset validation, reservations, compatible module pricing, fingerprints, distribution peers and parallel templates. Native Release compilation passes. The initial Data Center 1.1.12b live test captured 299 devices, 551 existing cables and 22,052 physical hooks, built 18 new cables and inserted four SFP modules. An isolated save/reload retained the first 17 cables, their exact colors and inserted modules. Blocking an overhead section prevented all four affected uplinks. Native preset create/edit/delete persisted correctly. All 133 original save-file hashes were unchanged. Browser tests verified waypoint editing, pan/zoom, preset editing and no console errors on fictional and real snapshots.
+Portable planner checks cover overhead restrictions, automatic and exact manual routes, saved-trace recovery, preset validation, reservations, compatible module pricing, fingerprints, distribution peers and parallel templates. Native Release compilation passes. The earlier CableFlow 2.0 Data Center 1.1.12b live test captured 299 devices, 551 existing cables and 22,052 physical hooks, built 18 new cables and inserted four SFP modules. An isolated save/reload retained the first 17 cables, their exact colors and inserted modules. Blocking an overhead section prevented all four affected uplinks. Native preset create/edit/delete persisted correctly. All 133 original save-file hashes were unchanged. Browser tests verified waypoint editing, pan/zoom, preset editing and no console errors on fictional and real snapshots.
 
 Automatic discovery can reject a physically disconnected or unobserved layout; use the explicit map mode to supply its real holders. Co-op placement, the designer room and every third-party prefab have not been validated; co-op/designer writes remain disabled. A single native call can still take time, so no fixed frame-time guarantee is made.
