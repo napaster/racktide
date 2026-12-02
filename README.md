@@ -10,11 +10,11 @@ Three independent quality-of-life mods for Waseku's **Data Center**. Windows, Da
 | --- | --- | --- | --- |
 | **RackTide Console** | Live rack drawings, physical topology, EOL, power controls, customer/IP assignments and reviewed network edits in a local web window. | MelonLoader | [Subscribe](https://steamcommunity.com/sharedfiles/filedetails/?id=3849340077) |
 | **RackTide Swap** | Replace a rack-mounted switch using an owned spare or a paid same-model replacement, keeping its cables, modules and configuration. Default hotkey: **F8**. | MelonLoader | [Subscribe](https://steamcommunity.com/sharedfiles/filedetails/?id=3849340577) |
-| **RackTide CableFlow** | Spreads RackAutoCable's SFP preparation across frames and avoids repeated catalog scans. Hold **J** using the original mod. | MelonLoader and [RackAutoCable](https://steamcommunity.com/sharedfiles/filedetails/?id=3842083995) | [Subscribe](https://steamcommunity.com/sharedfiles/filedetails/?id=3849340673) |
+| **RackTide CableFlow** | Independent physical wiring, rack templates, map routes, cable presets and overhead medium/customer policies. **F9** opens its planner. | MelonLoader | [Subscribe](https://steamcommunity.com/sharedfiles/filedetails/?id=3849340673) |
 
 [Downloads](https://github.com/tokrist/racktide/releases) · [Installation](docs/INSTALLATION.md) · [Report a bug](https://github.com/tokrist/racktide/issues/new/choose) · [Changelog](CHANGELOG.md)
 
-The mods do not depend on each other, IPAM or gregCore. CableFlow is a compatibility patch; it does not include or replace RackAutoCable. Install only the components you want.
+The mods do not depend on each other, IPAM or gregCore. CableFlow 2.0.0 is a standalone planner; it no longer requires the original RackAutoCable. Live placement and save/reload checks passed on an isolated copy. Install only the components you want.
 
 ## Install
 
