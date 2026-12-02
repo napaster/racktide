@@ -4,7 +4,7 @@
 
 The `Steam Workshop` workflow runs on GitHub's Windows machines. It does not need the maintainer's PC or desktop Steam client, and creates no local windows or scheduled tasks. Publication is prepared but disabled until the owner configures Steam authentication and explicitly enables it.
 
-A stable `release: published` event dispatches the same workflow on protected `main`. The publishing job is restricted to that branch and the `steam-workshop` environment. It checks out trusted main, verifies the tag is an ancestor of main with successful push-to-main CI, downloads the release ZIPs, verifies SHA-256 and package manifests/allowlists, then uses Valve's official SteamCMD to update the three fixed IDs. It never uses item ID zero or executes downloaded package scripts/DLLs.
+A stable `release: published` event dispatches the same workflow on protected `main`. The publishing job is restricted to that branch and the `steam-workshop` environment. It checks out trusted main, verifies the tag is an ancestor of main with successful main-branch CI (push or manual dispatch at the exact source commit), downloads the release ZIPs, verifies SHA-256 and package manifests/allowlists, then uses Valve's official SteamCMD to update the three fixed IDs. It never uses item ID zero or executes downloaded package scripts/DLLs.
 
 The dispatcher needs `actions: write` to start the main-branch workflow; publishing has read-only repository access. Steam secrets are passed only to the upload step. There is no self-hosted runner, local poller, inbound webhook server or Steam password in source code.
 
@@ -30,7 +30,7 @@ GitHub UI or maintainer-token releases trigger normally. GitHub suppresses most 
 
 ## Release contract
 
-- Stable, published release in `tokrist/racktide`, tag on reviewed main with successful push-to-main **Checks**. Drafts/prereleases are excluded.
+- Stable, published release in `tokrist/racktide`, tag on reviewed main with successful main-branch **Checks** (push or manual dispatch at the exact source commit). Drafts/prereleases are excluded.
 - One `RackTide-Console-X.Y.Z.zip`, one `RackTide-Swap-X.Y.Z.zip`, one `RackTide-CableFlow-X.Y.Z.zip`, and corresponding `SHA256SUMS.txt`.
 - Existing item IDs in trusted `mods.json`. Metadata, visibility and dependencies are retained.
 - Bump changed package versions. Reuse unchanged ZIPs byte-for-byte; `Build.ps1 -Mod console` builds only Console and verifies/reuses the other existing release ZIPs. Keep previous ZIPs/checksums under `artifacts/release/` or restore them from GitHub. `-Rebuild` applies only to selected mods.

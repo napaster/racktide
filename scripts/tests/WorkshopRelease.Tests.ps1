@@ -3,6 +3,17 @@ $ErrorActionPreference='Stop'
 $count=0
 function Check([bool]$Value,[string]$Name){if(!$Value){throw "FAIL: $Name"};$script:count++}
 function Reject([scriptblock]$Action,[string]$Name){$rejected=$false;try{& $Action}catch{$rejected=$true};Check $rejected $Name}
+$checkedCommit='a'*40
+$checkedRun=@{name='Checks';status='completed';conclusion='success';event='push';head_branch='main';head_sha=$checkedCommit}
+Check (Test-WorkshopMainChecks @([pscustomobject]$checkedRun) $checkedCommit) 'successful main push checks'
+$checkedRun.event='workflow_dispatch'
+Check (Test-WorkshopMainChecks @([pscustomobject]$checkedRun) $checkedCommit) 'successful exact-commit manual main checks'
+foreach($fault in @(@{head_branch='feature'},@{head_sha=('b'*40)},@{status='queued'},@{conclusion='failure'},@{event='pull_request'},@{name='Unrelated'})){
+ $invalidRun=$checkedRun.Clone();foreach($key in $fault.Keys){$invalidRun[$key]=$fault[$key]}
+ Check (!(Test-WorkshopMainChecks @([pscustomobject]$invalidRun) $checkedCommit)) ('reject untrusted checks: '+($fault.Keys -join ','))
+}
+Check (!(Test-WorkshopMainChecks @() $checkedCommit)) 'missing main checks rejected'
+Check (!(Test-WorkshopMainChecks @([pscustomobject]$checkedRun) 'invalid')) 'invalid source commit rejected'
 Check (Test-SteamWorkshopReceipt 'Success. Published File Id: 3849340077' '' '3849340077') 'console Workshop receipt'
 $receipt='[2026-12-02 01:09:49] [AppID 4170200] Upload finished for workshop item 3849340077 : OK'
 Check (Test-SteamWorkshopReceipt '' $receipt '3849340077') 'fresh per-item Workshop log receipt'
