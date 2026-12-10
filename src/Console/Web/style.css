@@ -159,3 +159,4 @@ svg[tabindex]:focus{outline:none}svg[tabindex]:focus-visible{outline:2px solid v
 
 /* Leave room for complete rack rows and a usable pan/zoom viewport. */
 .floor-svg{height:clamp(360px,48vh,640px)}
+.rack-overview-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}.rack-overview-controls .rack-search{margin-left:0}@media(max-width:760px){.rack-overview-controls{width:100%;margin-left:0}}

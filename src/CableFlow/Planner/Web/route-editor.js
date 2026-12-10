@@ -58,8 +58,11 @@ function renderRoute(){
     const key=`${Math.floor((p.x-x)/(radius*3))},${Math.floor((-p.z-y)/(radius*3))}`;
     if(!grid.has(key)){grid.add(key);shown.push(hook);}
   }
-  let html=`<path class="route-rail" d="${routeRails().filter(([a])=>$('#route-height').value==='all'||Math.abs(a.y-Number($('#route-height').value))<.026).map(([a,b])=>`M${a.x},${-a.z}L${b.x},${-b.z}`).join(' ')}"/>`;
-  html+=world.racks.map(r=>`<g><rect class="rack" x="${r.position.x-.3}" y="${-r.position.z-.4}" width=".6" height=".8"/>${svg.clientWidth/w>28?`<text x="${r.position.x}" y="${-r.position.z}" font-size="${radius*3}" text-anchor="middle" dominant-baseline="central">${esc(r.name)}</text>`:''}</g>`).join('');
+  const routeFloors=typeof CableFlowMapGeometry==='object'&&CableFlowMapGeometry.floors?CableFlowMapGeometry.floors(world):[];
+  const routeHeight=$('#route-height').value,routeFloor=routeFloors.length>1&&routeHeight!=='all'?CableFlowMapGeometry.floorForY(routeFloors,Number(routeHeight))?.id||'all':'all';
+  const visibleRacks=world.racks.filter(r=>!routeFloors.length||routeFloor==='all'||CableFlowMapGeometry.onFloor(routeFloors,routeFloor,r.position.y));
+  let html=`<path class="route-rail" d="${routeRails().filter(([a])=>routeHeight==='all'||Math.abs(a.y-Number(routeHeight))<.026).map(([a,b])=>`M${a.x},${-a.z}L${b.x},${-b.z}`).join(' ')}"/>`;
+  html+=visibleRacks.map(r=>`<g><rect class="rack" x="${r.position.x-.3}" y="${-r.position.z-.4}" width=".6" height=".8"/>${svg.clientWidth/w>28?`<text x="${r.position.x}" y="${-r.position.z}" font-size="${radius*3}" text-anchor="middle" dominant-baseline="central">${esc(r.name)}</text>`:''}</g>`).join('');
   html+=shown.map(v=>`<circle class="route-hook ${routeAllowed(v)?'allowed':'blocked'}" cx="${v.position.x}" cy="${-v.position.z}" r="${radius}" data-hook="${esc(v.id)}" tabindex="0" role="button" aria-label="Holder X ${v.position.x.toFixed(2)}, Y ${v.position.y.toFixed(2)}, Z ${v.position.z.toFixed(2)}"/>`).join('');
   const points=[ports().get(routeEdit.request.a).position,...routeEdit.via.map(id=>hh.get(id)?.position),ports().get(routeEdit.request.b).position].filter(Boolean);
   html+=`<polyline class="route-guide" points="${points.map(p=>`${p.x},${-p.z}`).join(' ')}"/>`;

@@ -55,3 +55,40 @@ test('overview spine follows the long axis and remains hittable when projected t
     const piece={id:'piece',box};assert.equal(geometry.hit([piece],{x:(a.x+b.x)/2,y:(a.y+b.y)/2},1,s=>geometry.spine(s.box))?.id,'piece');
   }
 });
+test('multi-floor detection separates stacked floors and their overhead heights',()=>{
+  const single={racks:[{id:'r1',position:{x:16,y:1,z:-14}}],holders:[{id:'h1',rackId:null,position:{x:16,y:3.4,z:-14}}],devices:[{id:'c1',rackId:null,position:{x:0,y:2.2,z:-18}}]};
+  assert.equal(geometry.floors(single).length,1);
+  assert.equal(geometry.onFloor(geometry.floors(single),'f1',3.4),true);
+
+  const two={
+    racks:[{id:'r1',position:{x:16.25,y:1.0,z:-14.52}},{id:'r2',position:{x:16.25,y:6.0,z:-14.52}}],
+    holders:[{id:'h1',rackId:null,position:{x:16,y:3.4,z:-14}},{id:'h2',rackId:null,position:{x:16,y:8.4,z:-14}}],
+    devices:[{id:'c1',rackId:null,position:{x:0,y:2.2,z:-18}}]
+  };
+  const fls=geometry.floors(two);
+  assert.equal(fls.length,2);
+  assert.equal(fls[0].id,'f1');assert.equal(fls[1].id,'f2');
+  assert.equal(geometry.onFloor(fls,'f1',1.0),true);
+  assert.equal(geometry.onFloor(fls,'f1',2.2),true);
+  assert.equal(geometry.onFloor(fls,'f1',3.4),true);
+  assert.equal(geometry.onFloor(fls,'f1',6.0),false);
+  assert.equal(geometry.onFloor(fls,'f1',8.4),false);
+  assert.equal(geometry.onFloor(fls,'f2',6.0),true);
+  assert.equal(geometry.onFloor(fls,'f2',8.4),true);
+  assert.equal(geometry.onFloor(fls,'f2',1.0),false);
+  assert.equal(geometry.onFloor(fls,'f2',2.2),false);
+  assert.equal(geometry.onFloor(fls,'all',1.0),true);
+  assert.equal(geometry.onFloor(fls,'all',8.4),true);
+  assert.equal(geometry.floorForY(fls,8.4).id,'f2');
+  assert.equal(geometry.floorForY(fls,3.4).id,'f1');
+});
+test('overhead trays on an empty second floor still create a second floor entry',()=>{
+  const emptyUpper={
+    racks:[{id:'r1',position:{x:16,y:1.0,z:-14}}],
+    holders:[{id:'h1',rackId:null,position:{x:16,y:3.4,z:-14}},{id:'h2',rackId:null,position:{x:16,y:8.4,z:-14}}]
+  };
+  const fls=geometry.floors(emptyUpper);
+  assert.equal(fls.length,2);
+  assert.equal(geometry.onFloor(fls,'f2',8.4),true);
+  assert.equal(geometry.onFloor(fls,'f2',3.4),false);
+});
