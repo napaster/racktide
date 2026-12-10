@@ -25,6 +25,7 @@ internal static class WiringService
     static string status="Load your game, then capture its cabling.";static string error="";static bool busy;
     static bool oneAtATime;static volatile bool cancelRequested;
     static int revision;
+    static bool bottomUp;
     static long planMilliseconds;static bool reusedCapture;
     static NativeWorld? rackNative;
     static long serverRackMilliseconds,validationMilliseconds,commitMilliseconds;
@@ -70,6 +71,12 @@ internal static class WiringService
         {
             try{var saved=JsonSerializer.Deserialize<Dictionary<string,SectionRule>>(File.ReadAllText(settings),Json);if(saved!=null)foreach(var p in saved)rules[p.Key]=p.Value;}
             catch(Exception ex){MelonLogger.Warning("CableFlow overhead rules were not loaded: "+ex.Message);}
+        }
+        var orderFile=Path.Combine(folder,"server-order.txt");
+        if(File.Exists(orderFile))
+        {
+            try{bottomUp=File.ReadAllText(orderFile).Trim()=="BottomUp";}
+            catch(Exception ex){MelonLogger.Warning("CableFlow server order was not loaded: "+ex.Message);}
         }
         var presetFile=Path.Combine(folder,"cable-presets.json");
         if(File.Exists(presetFile))
@@ -189,8 +196,8 @@ internal static class WiringService
         // so always perform a fast rack-scoped read for SAN actions.
         reusedCapture=!san&&action!="disconnect"&&next!=null&&next.CanReuse();
         if(next==null||!reusedCapture){next=new NativeWorld();status="Reading rack cabling…";foreach(var step in next.Capture(rack))yield return step;rackNative=next;}
-        var savedRules=new Dictionary<string,SectionRule>(rules);var savedPresets=presets.ToArray();
-        var task=action=="disconnect"?Task.FromResult(Array.Empty<WireRequest>()):san?Task.Run(()=>SanRack.Connect(next.World,rack,savedPresets,allowEmpty:action=="toggle")):Task.Run(()=>ServerRack.Connect(next.World,rack,savedPresets));
+        var savedRules=new Dictionary<string,SectionRule>(rules);var savedPresets=presets.ToArray();var order=bottomUp;
+        var task=action=="disconnect"?Task.FromResult(Array.Empty<WireRequest>()):san?Task.Run(()=>SanRack.Connect(next.World,rack,savedPresets,allowEmpty:action=="toggle")):Task.Run(()=>ServerRack.Connect(next.World,rack,savedPresets,order));
         oneAtATime=true;while(!task.IsCompleted)yield return 0;oneAtATime=false;
         var requested=task.GetAwaiter().GetResult();var remove=san?SanRack.Connections(next.World,rack):ServerRack.Connections(next.World,rack);var what=san?"SAN":"server";
         if(action=="disconnect"||action=="toggle"&&requested.Length==0&&remove.Length>0)
@@ -222,7 +229,7 @@ internal static class WiringService
     }
     static IEnumerable<int> Capture()
     {
-        status="Reading placed equipment and physical cable holders…";error="";result=null;plan=null;planId="";
+        status="Reading placed equipment and physical cable holders…";error="";result=null;plan=null;planId="";rackNative=null;
         oneAtATime=false;
         var next=new NativeWorld();foreach(var step in next.Capture())yield return step;
         native=next;revision++;status=$"Captured {next.World.Devices.Length} devices and {next.World.Wires.Length} cables.";
@@ -234,12 +241,12 @@ internal static class WiringService
         reusedCapture=next!=null&&next.CanReuse();
         if(!reusedCapture){next=new NativeWorld();foreach(var step in next.Capture())yield return step;native=next;revision++;}
         var captured=next!;
-        var savedRules=new Dictionary<string,SectionRule>(rules);var savedPresets=presets.ToArray();
+        var savedRules=new Dictionary<string,SectionRule>(rules);var savedPresets=presets.ToArray();var order=bottomUp;
         // Graph construction, path searches and hashing never call Unity, and
         // therefore run outside the game's main thread.
         var task=Task.Run(()=>
         {
-            var requested=path=="/api/san-rack"?SanRack.Connect(captured.World,body.GetProperty("rack").GetString()??"",savedPresets):path=="/api/template"?Planner.FromRack(captured.World,body.Deserialize<TemplateRequest>(Json)??throw new ArgumentException("Invalid rack template.")):
+            var requested=path=="/api/san-rack"?SanRack.Connect(captured.World,body.GetProperty("rack").GetString()??"",savedPresets):path=="/api/template"?Planner.FromRack(captured.World,body.Deserialize<TemplateRequest>(Json)??throw new ArgumentException("Invalid rack template."),order):
                 body.GetProperty("wires").Deserialize<WireRequest[]>(Json)??throw new ArgumentException("Invalid wiring request.");
             var clock=Stopwatch.StartNew();var built=Planner.Build(captured.World,savedRules,requested,savedPresets,()=>captured.Graph(savedRules),captured.Hash);return (built,clock.ElapsedMilliseconds);
         });
@@ -275,7 +282,7 @@ internal static class WiringService
     }
     static object State(string? knownRevision)
     {
-        lock(gate)return new{status,error,busy,revision,ready=native!=null,world=knownRevision==revision.ToString()?null:native?.World,rules=new Dictionary<string,SectionRule>(rules),presets,plan,planId,expires,result,
+        lock(gate)return new{status,error,busy,revision,ready=native!=null,world=knownRevision==revision.ToString()?null:native?.World,rules=new Dictionary<string,SectionRule>(rules),presets,bottomUp,plan,planId,expires,result,
             timings=new{captureMs=native?.CaptureMilliseconds,rackCaptureMs=rackNative?.CaptureMilliseconds,planMs=planMilliseconds,reusedCapture,serverRackMs=serverRackMilliseconds,validationMs=validationMilliseconds,commitMs=commitMilliseconds,lastWorkSliceMs,maxWorkSliceMs,frames},shortcuts=new{planner=hotkey.ToString(),serverRack=serverKey.ToString(),sanRack=sanSpec.Display,rackHintVisible=NativeRackHint.Visible,sanHintVisible=NativeRackHint.SanVisible},orphanedRules=native==null?Array.Empty<string>():rules.Keys.Where(k=>!native.RuleIds.Contains(k)).ToArray()};
     }
     static async Task Handle(HttpListenerContext ctx)
@@ -313,6 +320,12 @@ internal static class WiringService
                                 presets.Where(p=>p.Id!=(body.GetProperty("id").GetString()??throw new ArgumentException("Preset ID required."))).ToArray();
                             var temporary=Path.Combine(folder,"cable-presets.json.tmp");File.WriteAllText(temporary,JsonSerializer.Serialize(next,Json));File.Move(temporary,Path.Combine(folder,"cable-presets.json"),true);
                             presets=next;status="Cable presets saved.";busy=false;return;
+                        }
+                        if(path=="/api/server-order")
+                        {
+                            var next=body.GetProperty("bottomUp").GetBoolean();
+                            var temporary=Path.Combine(folder,"server-order.txt.tmp");File.WriteAllText(temporary,next?"BottomUp":"TopDown");File.Move(temporary,Path.Combine(folder,"server-order.txt"),true);
+                            bottomUp=next;plan=null;planId="";status=next?"Servers are wired bottom to top.":"Servers are wired top to bottom.";busy=false;return;
                         }
                         if(path=="/api/rack-servers")
                         {
@@ -358,8 +371,10 @@ internal static class WiringService
                 await Reply(res,new{accepted=true});return;
             }
             if(req.HttpMethod!="GET")throw new ArgumentException("GET required.");
-            var asset=path switch{"/" or "/index.html"=>"index.html","/app.js"=>"app.js","/review.js"=>"review.js","/route-editor.js"=>"route-editor.js","/map-view.js"=>"map-view.js","/workspace.js"=>"workspace.js","/overhead-map.js"=>"overhead-map.js","/style.css"=>"style.css",_=>""};
-            using var stream=typeof(WiringService).Assembly.GetManifestResourceStream("CableFlow.Web."+asset);
+            var asset=LocalAccess.WebAsset(path);
+            if(asset==null){res.StatusCode=404;return;}
+            var localAsset=LocalAccess.LocalWebFile(folder,path);
+            using var stream=localAsset!=null?File.OpenRead(localAsset):typeof(WiringService).Assembly.GetManifestResourceStream("CableFlow.Web."+asset);
             if(stream==null){res.StatusCode=404;return;}
             res.ContentType=asset.EndsWith(".js")?"text/javascript; charset=utf-8":asset.EndsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8";await stream.CopyToAsync(res.OutputStream);
         }
