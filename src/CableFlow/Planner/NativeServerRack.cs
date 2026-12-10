@@ -22,7 +22,7 @@ internal static class NativeServerRack
         var item=aimed?.TryCast<UsableObject>()??aimed?.TryCast<CableLink>()?.parentServer?.TryCast<UsableObject>()??aimed?.TryCast<CableLink>()?.parentSwitch?.TryCast<UsableObject>()??hit.collider?.GetComponentInParent<UsableObject>();
         return item?.currentRackPosition?.rack??aimed?.GetComponentInParent<Rack>()??aimed?.GetComponentInChildren<Rack>()??hit.collider?.GetComponentInParent<Rack>()??hit.collider?.GetComponentInChildren<Rack>();
     }
-    public static IEnumerable<int> Disconnect(NativeWorld native,ExistingWire[] wires,Action<string> progress,Action<object> journal)
+    public static IEnumerable<int> Disconnect(NativeWorld native,ExistingWire[] wires,Action<string> progress,Action<object> journal,bool san=false)
     {
         NativeWorld.RequireWorld(true);
         if((int)PlayerManager.instance.objectInHand==6)throw new InvalidOperationException("Put down the cable reel first.");
@@ -31,16 +31,18 @@ internal static class NativeServerRack
         {
             NativeWorld.RequireWorld(true);
             var pa=ports[wire.A];var pb=ports[wire.B];
-            var server=devices[pa.DeviceId].Kind=="server"?pa:pb;var peer=server==pa?pb:pa;
-            if(devices[peer.DeviceId].Kind!="switch"||devices[server.DeviceId].RackId!=devices[peer.DeviceId].RackId)throw new InvalidOperationException("Only local server-to-switch cables may be removed.");
+            var hub=san?"storageswitch":"switch";
+            var server=devices[pa.DeviceId].Kind!=hub?pa:pb;var peer=server==pa?pb:pa;
+            var endOk=san?devices[server.DeviceId].Kind is "storagebox" or "hba":devices[server.DeviceId].Kind=="server";
+            if(!endOk||devices[peer.DeviceId].Kind!=hub||devices[server.DeviceId].RackId!=devices[peer.DeviceId].RackId)throw new InvalidOperationException(san?"Only local SAN cables to storage switches may be removed.":"Only local server-to-switch cables may be removed.");
             var link=native.Ports[server.Id];var remote=native.Ports[peer.Id];
-            if(link==null||remote==null||link.cableIDsOnLink!=wire.Id||remote.cableIDsOnLink!=wire.Id||!CablePositions.instance.IsCableComplete(wire.Id))throw new InvalidOperationException("A server cable changed. Remaining removals stopped.");
+            if(link==null||remote==null||link.cableIDsOnLink!=wire.Id||remote.cableIDsOnLink!=wire.Id||!CablePositions.instance.IsCableComplete(wire.Id))throw new InvalidOperationException(san?"A SAN cable changed. Remaining removals stopped.":"A server cable changed. Remaining removals stopped.");
             journal(new{operation="disconnect",status="started",wire.Id,wire.A,wire.B});
             // Use the game's complete endpoint removal, including server,
             // network, route and rope cleanup, as the original rack action did.
             link.SecondActionOnClick();
             if(link.cableIDsOnLink==wire.Id||remote.cableIDsOnLink==wire.Id||CablePositions.instance.IsCableComplete(wire.Id))throw new InvalidOperationException("Cable removal was not confirmed. Inspect the rack before retrying.");
-            journal(new{operation="disconnect",status="completed",wire.Id});progress($"Disconnected {++done}/{wires.Length} server cables");yield return 0;
+            journal(new{operation="disconnect",status="completed",wire.Id});progress($"Disconnected {++done}/{wires.Length} {(san?"SAN":"server")} cables");yield return 0;
         }
     }
 }

@@ -1,5 +1,15 @@
 # Compatibility and validation
 
+## Console 0.3.5 / CableFlow 3.2.0 / PRs 41–44
+
+The combined portable suite passes 529 checks: 63 release-contract, 35 Workshop dependency, 157 Console C#, 12 loader compatibility, 51 Console JavaScript, 26 CableFlow JavaScript, 29 Swap, 11 CableFlow compatibility and 145 wiring checks. All three native mod builds, the window helper and the Workshop publisher build with zero warnings/errors against Data Center 1.2.1 / Unity 6000.6.10f1. An original RackAutoCable DLL was not installed, so its optional legacy signature comparison was skipped.
+
+- Regression fixtures cover ordered rack copying with unequal HBA counts, copying a SAN server pattern from the last free switch ports down, target-only unused HBAs, both server orders and the unchanged Ethernet path. Multi-floor fixtures retain 3.4 m and 8.4 m floors while excluding a dense vertical riser and support connectors, including legacy snapshots without section metadata.
+- Ten detached SAN transaction scenarios cover successful batches, partial native failure, clamping, unrelated-map changes, refresh failure, throwing or silently incomplete restoration, raw null maps, pre-existing over-capacity state and a changed precondition. Reducing an unreachable allocation is allowed; increasing it remains rejected.
+- Native checks used an isolated copy of the complete production save and a temporary, local-only storage-box/two-switch fixture. A removable QA hook threw after the second real native allocation write. Normal and originally over-capacity assignment maps returned exactly to their original contents; error journals confirmed complete rollback. A successful two-entry release and a partial reduction of an unreachable allocation also passed. Null-map and incomplete-restore paths were checked with portable fault injection, not by corrupting native game state.
+- Eight native SAN cables were previewed, built on separate fabric guides and removed by their exact reviewed IDs. Twelve Ethernet server cables were then previewed with bottom-up ordering, built and removed. The final room capture retained all 464 original cable IDs. Existing HBA-equipped servers were absent from this save; HBA rack-copy variations therefore use detached regression fixtures.
+- The temporary helper, fault hook and isolated configuration were removed after the game exited. Production save-file hashes and the file set were checked separately before publication; QA saves, snapshots, journals, helper code and native dependencies are excluded from release archives.
+
 ## Console 0.3.4 / issue 36
 
 The Console check executable passes 135 assertions, including 36 new game-independent ASN transaction checks: native-identity aliases (including separate managed wrappers), both add directions, edit/delete, existing duplicate tables, different/nonpositive ASNs, stale peer membership/configuration, raw null/empty fields, allocator corruption/overflow, partial native failures, postcondition failures and incomplete rollback. The full portable suite and all three native builds pass with zero build warnings/errors.

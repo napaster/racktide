@@ -124,4 +124,26 @@ Check(RackTide.Runtime.MetadataPreflight.EngineSupported(6000,6), "Current Unity
 Check(!RackTide.Runtime.MetadataPreflight.EngineSupported(6000,7) && !RackTide.Runtime.MetadataPreflight.EngineSupported(7000,0), "Unknown future engine layouts stop mod loading before native injection");
 Check(RackTide.Runtime.MetadataPreflight.EngineSupported(2022,3) && !RackTide.Runtime.MetadataPreflight.EngineSupported(0,0), "Known older and missing engine versions are distinguished");
 RouterTransactionChecks.Run(Check);
+SanTransactionChecks.Run(Check);
+// SAN storage assignment planning & validation
+{
+    var before = new Dictionary<string, long> { ["srv1"] = 4000, ["stale"] = 2000 };
+    var reachable = new HashSet<string> { "srv1", "srv2" };
+    var plan = Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv2", 6000), new Domain.SanAssignment("srv1", 0) }, reachable);
+    Check(plan.Length == 2 && plan[0].ServerId == "srv1" && plan[0].Gb == 0 && plan[1].ServerId == "srv2" && plan[1].Gb == 6000, "SAN assignments shrink before growing so capacity is freed first");
+    var releaseStale = Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("stale", 0) }, reachable);
+    Check(releaseStale.Single().ServerId == "stale" && releaseStale.Single().Gb == 0, "SAN storage can be released from an unreachable server");
+    Check(Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("stale", 1000) }, reachable).Single().Gb == 1000, "Unreachable server allocations may shrink without releasing everything");
+    Reject(() => Domain.PlanSanAssignments(8000, before, Array.Empty<Domain.SanAssignment>(), reachable), "Empty SAN assignment rejected");
+    Reject(() => Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv1", -1) }, reachable), "Negative SAN assignment rejected");
+    Reject(() => Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv1", 1000), new Domain.SanAssignment("srv1", 2000) }, reachable), "Duplicate SAN server assignment rejected");
+    var overCap = false; try { Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv2", 3000) }, reachable); } catch (InvalidOperationException) { overCap = true; }
+    Check(overCap, "SAN assignments exceeding box capacity are rejected");
+    var unreachableGrow = false; try { Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("stale", 3000) }, reachable); } catch (InvalidOperationException) { unreachableGrow = true; }
+    Check(unreachableGrow, "Growing SAN storage on an unreachable server is rejected");
+    var shrinkOverCap = Domain.PlanSanAssignments(5000, before, new[] { new Domain.SanAssignment("srv1", 3500) }, reachable);
+    Check(shrinkOverCap.Single().ServerId == "srv1" && shrinkOverCap.Single().Gb == 3500, "Shrinking storage on an over-capacity box is allowed one server at a time");
+    var growOverCap = false; try { Domain.PlanSanAssignments(5000, before, new[] { new Domain.SanAssignment("srv2", 500), new Domain.SanAssignment("srv1", 3000) }, reachable); } catch (InvalidOperationException) { growOverCap = true; }
+    Check(growOverCap, "Growing another server while a box remains over capacity is still rejected");
+}
 Console.WriteLine($"PASS: {checks} input, IP, origin, placement, lifetime, capacity, VLAN, physical cable, module-host, compatibility, ASN transaction and frame-budget checks.");

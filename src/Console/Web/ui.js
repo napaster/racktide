@@ -129,7 +129,8 @@ export function moveVlan(policy,vlan,allowed) {
 }
 export { topology } from './layout.js';
 export const compatibleSnapshotVersion = version => /^0\.(?:2|3)\.\d+$/.test(String(version));
-export const supportsPower = device => ['server','switch','router','firewall'].includes(device?.kind);
+export const isSanDevice = device => device?.kind==='equipment' && Array.isArray(device.details) && device.details.some(x=>x.startsWith('Device ID:'));
+export const supportsPower = device => ['server','switch','router','firewall'].includes(device?.kind) || isSanDevice(device);
 
 export function powerState(device={}) {
   if(device.status==='broken')return {value:'broken',label:'Broken'};

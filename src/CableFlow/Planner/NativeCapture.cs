@@ -34,6 +34,8 @@ internal sealed class NativeWorld
         var map=NetworkMap.instance;
         return map==null||map.Pointer!=mapPointer||(map.devices?.Count??0)!=networkDevices||(map.cableConnections?.Count??0)!=networkCables;
     }
+    // SAN cards may carry physics and drift by fractions of a millimetre.
+    static V3 Mm(V3 p)=>new(Math.Round(p.X,3),Math.Round(p.Y,3),Math.Round(p.Z,3));
     static V3 Position(Component c){var p=c.transform.position;return new(p.x,p.y,p.z);}
     static bool Placed(Component c)=>c!=null&&c.gameObject.scene.IsValid()&&c.gameObject.scene.isLoaded&&c.gameObject.activeInHierarchy;
     static string Stable(string text)=>WorldInfo.Hash(text)[..24];
@@ -90,11 +92,11 @@ internal sealed class NativeWorld
             yield return 0;
         }
         if(rackScope!=null&&scopedRack==null)throw new InvalidOperationException("The selected rack is no longer placed.");
-        var holderByPointer=new Dictionary<nint,string>();var portByPointer=new Dictionary<nint,string>();
-        IEnumerable<int> AddNode(Component component,string id,string kind,string model,IEnumerable<CableLink> links,string? rackId=null,int serverType=-1,string? display=null)
+        var holderByPointer=new Dictionary<nint,string>();var portByPointer=new Dictionary<nint,string>();var portTransformByPointer=new HashSet<nint>();
+        IEnumerable<int> AddNode(Component component,string id,string kind,string model,IEnumerable<CableLink> links,string? rackId=null,int serverType=-1,string? display=null,bool san=false)
         {
             if(nodes.Any(n=>n.Id==id))yield break;
-            nodes.Add(new(id,Name(component,display??model),kind,model,rackId,Position(component),serverType));
+            nodes.Add(new(id,Name(component,display??model),kind,model,rackId,san?Mm(Position(component)):Position(component),serverType));
             var index=0;
             foreach(var link in links)
             {
@@ -105,9 +107,13 @@ internal sealed class NativeWorld
                 var module=link.insertedSFP;
                 var medium=module!=null?module.sfpType switch{3=>Medium.QFibre,2=>Medium.Fibre,_=>Medium.UTP}:
                     cage?(family==1?Medium.QFibre:Medium.Fibre):Medium.UTP;
-                Ports[portId]=link;portByPointer[link.Pointer]=portId;
+                // SAN ports (storage box, storage switch, HBA) take fibre directly, without modules.
+                var cableId=link.cableIDsOnLink;
+                if(san){medium=Medium.Fibre;family=-1;if(cableId<=0)cableId=-1;}
+                Ports[portId]=link;portByPointer[link.Pointer]=portId;portTransformByPointer.Add(link.transform.Pointer);
                 var local=component.transform.InverseTransformPoint(link.transform.position);
-                ports.Add(new(portId,id,index-1,medium,family,link.sfpTypeInserted,link.connectionSpeed,link.cableIDsOnLink,Position(link),new(local.x,local.y,local.z),link.labelText??""));
+                var panel=new V3(local.x,local.y,local.z);
+                ports.Add(new(portId,id,index-1,medium,family,san?-1:link.sfpTypeInserted,link.connectionSpeed,cableId,san?Mm(Position(link)):Position(link),san?Mm(panel):panel,link.labelText??""));
                 yield return 0;
             }
         }
@@ -122,8 +128,14 @@ internal sealed class NativeWorld
             var server=item.TryCast<Server>();var sw=item.TryCast<NetworkSwitch>();var panel=item.TryCast<PatchPanel>();
             var steps=server!=null&&!string.IsNullOrWhiteSpace(server.ServerID)?AddNode(item,server.ServerID,"server",model,server.cablelinks,rackId,server.serverType):
                 sw!=null&&!string.IsNullOrWhiteSpace(sw.switchId)?AddNode(item,sw.switchId,sw.TryCast<Router>()!=null?"router":sw.TryCast<Firewall>()!=null?"firewall":"switch",model,sw.cableLinkSwitchPorts,rackId):
-                panel!=null?AddNode(item,"panel:"+Stable(PointKey(item)),"patchpanel",model,item.GetComponentsInChildren<CableLink>(),rackId):Array.Empty<int>();
+                panel!=null?AddNode(item,"panel:"+Stable(PointKey(item)),"patchpanel",model,item.GetComponentsInChildren<CableLink>(),rackId):
+                item.TryCast<SanDevice>() is SanDevice sanDevice&&!string.IsNullOrWhiteSpace(sanDevice.deviceId)&&sanDevice.sanPorts!=null?AddNode(item,"san:"+sanDevice.deviceId,item.TryCast<StorageSwitch>()!=null?"storageswitch":"storagebox",model,sanDevice.sanPorts,rackId,display:sanDevice.deviceId,san:true):Array.Empty<int>();
             foreach(var step in steps)yield return step;
+            if(server!=null&&!string.IsNullOrWhiteSpace(server.ServerID))
+            {
+                HBACard? hba=null;try{hba=server.insertedHBA;}catch{}
+                if(hba!=null&&hba.ports!=null)foreach(var step in AddNode(hba,"hba:"+server.ServerID,"hba","HBA",hba.ports,rackId,server.serverType,display:"HBA "+Name(item,model),san:true))yield return step;
+            }
             yield return 0;
         }
         if(rackScope==null)
@@ -199,7 +211,7 @@ internal sealed class NativeWorld
             if(raw!=null)foreach(var t in raw)if(t!=null)
             {
                 if(holderByPointer.TryGetValue(t.Pointer,out var id))path.Add(id);
-                else if(rackScope!=null&&!portByPointer.ContainsKey(t.Pointer))externalPath=true;
+                else if(rackScope!=null&&!portTransformByPointer.Contains(t.Pointer))externalPath=true;
             }
             // Never fabricate a proven shortcut by joining local fragments of
             // a cable that actually leaves this rack.

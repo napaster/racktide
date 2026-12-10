@@ -36,6 +36,10 @@ internal static class WiringService
     static Key serverKey=Key.F10;
     static UnityEngine.KeyCode serverGuiKey=UnityEngine.KeyCode.F10;
     static RackShortcutLatch serverInput=new();
+    static ShortcutSpec sanSpec=new(ShortcutModifiers.Alt,"F10");
+    static Key sanKey=Key.F10;
+    static UnityEngine.KeyCode sanGuiKey=UnityEngine.KeyCode.F10;
+    static RackShortcutLatch sanInput=new();
     static string toast="";static long toastUntil;
     static UnityEngine.GUIStyle? toastStyle;
     static object? result;
@@ -48,6 +52,20 @@ internal static class WiringService
         if(Enum.TryParse<Key>(serverPreference.Value,true,out var serverParsed))serverKey=serverParsed;
         if(serverKey==hotkey){serverKey=Key.None;MelonLogger.Warning("ServerRackKey must differ from PlannerKey; rack shortcut disabled.");}
         Enum.TryParse<UnityEngine.KeyCode>(serverKey.ToString(),out serverGuiKey);
+        var sanPreference=MelonPreferences.CreateCategory("RackTide.CableFlow").CreateEntry("SanRackKey","Alt+F10","Connect missing SAN cables in the aimed rack, or disconnect them when fully wired; None disables it");
+        sanSpec=ShortcutSpec.Parse(sanPreference.Value,new(ShortcutModifiers.Alt,"F10"));
+        if(sanSpec.IsNone){sanKey=Key.None;sanGuiKey=UnityEngine.KeyCode.None;}
+        else if(Enum.TryParse<Key>(sanSpec.KeyName,true,out var sanParsed)&&sanParsed!=Key.None)
+        {
+            sanKey=sanParsed;
+            if(sanSpec.Modifiers==ShortcutModifiers.None&&(sanKey==hotkey||sanKey==serverKey))
+            {
+                sanKey=Key.None;sanGuiKey=UnityEngine.KeyCode.None;sanSpec=new(ShortcutModifiers.None,"None");
+                MelonLogger.Warning("SanRackKey without a modifier must differ from PlannerKey and ServerRackKey; SAN shortcut disabled.");
+            }
+            else Enum.TryParse<UnityEngine.KeyCode>(sanKey.ToString(),out sanGuiKey);
+        }
+        else {sanKey=Key.None;sanGuiKey=UnityEngine.KeyCode.None;sanSpec=new(ShortcutModifiers.None,"None");MelonLogger.Warning("SanRackKey could not be parsed; SAN shortcut disabled.");}
         var settings=Path.Combine(folder,"overhead-rules.json");
         if(File.Exists(settings))
         {
@@ -78,20 +96,41 @@ internal static class WiringService
         frames.Begin(clock*1000d/Stopwatch.Frequency,UnityEngine.Application.isFocused&&player!=null&&!player.isGamePaused&&player.enabledPlayerMovement);
         try{TickCore();}finally{frames.End((Stopwatch.GetTimestamp()-clock)*1000d/Stopwatch.Frequency);}
     }
+    static ShortcutModifiers CurrentModifiers(Keyboard? kb)
+    {
+        if(kb==null)return ShortcutModifiers.None;
+        var m=ShortcutModifiers.None;
+        if(kb.leftAltKey.isPressed||kb.rightAltKey.isPressed)m|=ShortcutModifiers.Alt;
+        if(kb.leftShiftKey.isPressed||kb.rightShiftKey.isPressed)m|=ShortcutModifiers.Shift;
+        if(kb.leftCtrlKey.isPressed||kb.rightCtrlKey.isPressed)m|=ShortcutModifiers.Control;
+        return m;
+    }
+    static ShortcutModifiers EventModifiers(UnityEngine.Event e)
+    {
+        var m=ShortcutModifiers.None;
+        if(e.alt)m|=ShortcutModifiers.Alt;
+        if(e.shift)m|=ShortcutModifiers.Shift;
+        if(e.control)m|=ShortcutModifiers.Control;
+        return m;
+    }
+    static void TriggerRackShortcut(bool san)
+    {
+        try
+        {
+            var rack=NativeServerRack.AimedRack();
+            lock(gate){if(busy||!requests.IsEmpty)throw new InvalidOperationException("Wait for the current cabling operation.");busy=true;error="";requests.Enqueue(()=>{work=RackServers(rack,"toggle",san:san).GetEnumerator();});}
+            Notice(san?"Planning SAN cabling…":"Planning server cabling…");
+        }catch(Exception ex){Notice(ex.GetBaseException().Message);}
+    }
     static void TickCore()
     {
-        NativeRackHint.Tick(serverKey);
-        if(Keyboard.current?[hotkey].wasPressedThisFrame==true)RackPilot.CablingModule.Open();
-        var serverPress=serverInput.Consume(serverKey!=Key.None&&Keyboard.current?[serverKey].wasPressedThisFrame==true,serverKey!=Key.None&&Keyboard.current?[serverKey].wasReleasedThisFrame==true,Environment.TickCount64);
-        if(UnityEngine.Application.isFocused&&serverPress)
-        {
-            try
-            {
-                var rack=NativeServerRack.AimedRack();
-                lock(gate){if(busy||!requests.IsEmpty)throw new InvalidOperationException("Wait for the current cabling operation.");busy=true;error="";requests.Enqueue(()=>{work=RackServers(rack,"toggle").GetEnumerator();});}
-                Notice("Planning server cabling…");
-            }catch(Exception ex){Notice(ex.GetBaseException().Message);}
-        }
+        NativeRackHint.Tick(serverKey,sanKey,sanSpec.Display);
+        var kb=Keyboard.current;var mods=CurrentModifiers(kb);
+        if(kb?[hotkey].wasPressedThisFrame==true&&mods==ShortcutModifiers.None)RackPilot.CablingModule.Open();
+        var serverPress=serverInput.Consume(serverKey!=Key.None&&mods==ShortcutModifiers.None&&kb?[serverKey].wasPressedThisFrame==true,serverKey!=Key.None&&kb?[serverKey].wasReleasedThisFrame==true,Environment.TickCount64);
+        var sanPress=sanInput.Consume(sanKey!=Key.None&&sanSpec.Matches(mods)&&kb?[sanKey].wasPressedThisFrame==true,sanKey!=Key.None&&kb?[sanKey].wasReleasedThisFrame==true,Environment.TickCount64);
+        if(UnityEngine.Application.isFocused&&sanPress)TriggerRackShortcut(true);
+        else if(UnityEngine.Application.isFocused&&serverPress)TriggerRackShortcut(false);
         lock(gate)
         {
             // Read only three scalar native values, never enumerate the scene.
@@ -126,10 +165,19 @@ internal static class WiringService
         // IMGUI retains short taps that can fall between Input System frames.
         // A held key latches until KeyUp; OS key repeat cannot toggle the rack.
         var e=UnityEngine.Event.current;
-        if(UnityEngine.Application.isFocused&&serverGuiKey!=UnityEngine.KeyCode.None&&e?.keyCode==serverGuiKey)
+        if(UnityEngine.Application.isFocused&&e!=null)
         {
-            if(e.type==UnityEngine.EventType.KeyUp)serverInput.KeyEvent(false);
-            else if(e.type==UnityEngine.EventType.KeyDown){serverInput.KeyEvent(true);e.Use();}
+            var mods=EventModifiers(e);
+            if(sanGuiKey!=UnityEngine.KeyCode.None&&e.keyCode==sanGuiKey)
+            {
+                if(e.type==UnityEngine.EventType.KeyUp)sanInput.KeyEvent(false);
+                else if(e.type==UnityEngine.EventType.KeyDown&&sanSpec.Matches(mods)){sanInput.KeyEvent(true);e.Use();}
+            }
+            if(serverGuiKey!=UnityEngine.KeyCode.None&&e.keyCode==serverGuiKey)
+            {
+                if(e.type==UnityEngine.EventType.KeyUp)serverInput.KeyEvent(false);
+                else if(e.type==UnityEngine.EventType.KeyDown&&mods==ShortcutModifiers.None){serverInput.KeyEvent(true);e.Use();}
+            }
         }
         if(toast.Length==0||Environment.TickCount64>toastUntil)return;
         toastStyle??=new UnityEngine.GUIStyle{normal={textColor=UnityEngine.Color.white},fontSize=16,wordWrap=true,alignment=UnityEngine.TextAnchor.MiddleCenter};
@@ -137,43 +185,45 @@ internal static class WiringService
         try{UnityEngine.GUI.color=new UnityEngine.Color(.06f,.1f,.15f,.96f);UnityEngine.GUI.DrawTexture(rect,UnityEngine.Texture2D.whiteTexture);UnityEngine.GUI.color=UnityEngine.Color.white;UnityEngine.GUI.Label(rect,toast,toastStyle);}finally{UnityEngine.GUI.color=oldColor;}
     }
     static void Fail(Exception ex){lock(gate){error=ex.GetBaseException().Message;status="Stopped";busy=false;}Notice(error);MelonLogger.Warning("CableFlow: "+error);}
-    static IEnumerable<int> RackServers(string rack,string action,int[]? expected=null)
+    static IEnumerable<int> RackServers(string rack,string action,int[]? expected=null,bool san=false)
     {
         var operation=Stopwatch.StartNew();
         NativeWorld.RequireWorld(true);oneAtATime=false;plan=null;planId="";result=null;
         // Disconnect always reads fresh endpoints. Connect previews may reuse
         // an unchanged capture, just like explicitly selected connections.
         var next=rackNative?.RackScope==rack?rackNative:null;
-        reusedCapture=action!="disconnect"&&next!=null&&next.CanReuse();
+        // SAN cables are tracked in SanNetwork rather than NetworkMap.cableConnections,
+        // so always perform a fast rack-scoped read for SAN actions.
+        reusedCapture=!san&&action!="disconnect"&&next!=null&&next.CanReuse();
         if(next==null||!reusedCapture){next=new NativeWorld();status="Reading rack cabling…";foreach(var step in next.Capture(rack))yield return step;rackNative=next;}
         var savedRules=new Dictionary<string,SectionRule>(rules);var savedPresets=presets.ToArray();var order=bottomUp;
-        var task=action=="disconnect"?Task.FromResult(Array.Empty<WireRequest>()):Task.Run(()=>ServerRack.Connect(next.World,rack,savedPresets,order));
+        var task=action=="disconnect"?Task.FromResult(Array.Empty<WireRequest>()):san?Task.Run(()=>SanRack.Connect(next.World,rack,savedPresets,allowEmpty:action=="toggle")):Task.Run(()=>ServerRack.Connect(next.World,rack,savedPresets,order));
         oneAtATime=true;while(!task.IsCompleted)yield return 0;oneAtATime=false;
-        var requested=task.GetAwaiter().GetResult();var remove=ServerRack.Connections(next.World,rack);
+        var requested=task.GetAwaiter().GetResult();var remove=san?SanRack.Connections(next.World,rack):ServerRack.Connections(next.World,rack);var what=san?"SAN":"server";
         if(action=="disconnect"||action=="toggle"&&requested.Length==0&&remove.Length>0)
         {
             if(reusedCapture)
             {
-                var previousHash=next.Hash;next=new NativeWorld();status="Checking server cables before removal…";
+                var previousHash=next.Hash;next=new NativeWorld();status=$"Checking {what} cables before removal…";
                 foreach(var step in next.Capture(rack))yield return step;
                 rackNative=next;if(previousHash!=next.Hash)throw new InvalidOperationException("The rack cabling changed. Review the removal again.");
-                remove=ServerRack.Connections(next.World,rack);
+                remove=san?SanRack.Connections(next.World,rack):ServerRack.Connections(next.World,rack);
             }
-            if(expected!=null&&!expected.OrderBy(i=>i).SequenceEqual(remove.Select(w=>w.Id).OrderBy(i=>i)))throw new InvalidOperationException("The rack's server cables changed. Review the removal again.");
-            if(remove.Length==0)throw new InvalidOperationException("No local server cables to disconnect.");
+            if(expected!=null&&!expected.OrderBy(i=>i).SequenceEqual(remove.Select(w=>w.Id).OrderBy(i=>i)))throw new InvalidOperationException($"The rack's {what} cables changed. Review the removal again.");
+            if(remove.Length==0)throw new InvalidOperationException($"No local {what} cables to disconnect.");
             var log=Path.Combine(folder,"wiring-"+Guid.NewGuid().ToString("N")+".jsonl");
-            oneAtATime=true;foreach(var step in NativeServerRack.Disconnect(next,remove,s=>status=s,e=>File.AppendAllText(log,JsonSerializer.Serialize(new{at=DateTime.UtcNow,entry=e},Json)+Environment.NewLine)))yield return step;oneAtATime=false;
-            status=$"Disconnected {remove.Length} server cables. Save in the game to persist it.";Notice(status);
+            oneAtATime=true;foreach(var step in NativeServerRack.Disconnect(next,remove,s=>status=s,e=>File.AppendAllText(log,JsonSerializer.Serialize(new{at=DateTime.UtcNow,entry=e},Json)+Environment.NewLine),san))yield return step;oneAtATime=false;
+            status=$"Disconnected {remove.Length} {what} cables. Save in the game to persist it.";Notice(status);
             rackNative=null;native=null;revision++;serverRackMilliseconds=operation.ElapsedMilliseconds;yield break;
         }
-        if(requested.Length==0)throw new InvalidOperationException("No missing compatible server connections in this rack.");
+        if(requested.Length==0)throw new InvalidOperationException(san?"No missing SAN connections in this rack.":"No missing compatible server connections in this rack.");
         var building=Task.Run(()=>{var clock=Stopwatch.StartNew();var built=Planner.Build(next.World,savedRules,requested,savedPresets,()=>next.Graph(savedRules),next.Hash) with{RackScope=rack};return(built,clock.ElapsedMilliseconds);});
-        oneAtATime=true;status="Finding server cable routes…";while(!building.IsCompleted)yield return 0;oneAtATime=false;
-        (plan,planMilliseconds)=building.GetAwaiter().GetResult();planId=Guid.NewGuid().ToString("N");expires=DateTime.UtcNow.AddSeconds(90);status="Review the server wiring plan.";
+        oneAtATime=true;status=$"Finding {what} cable routes…";while(!building.IsCompleted)yield return 0;oneAtATime=false;
+        (plan,planMilliseconds)=building.GetAwaiter().GetResult();planId=Guid.NewGuid().ToString("N");expires=DateTime.UtcNow.AddSeconds(90);status=$"Review the {what} wiring plan.";
         if(action=="toggle")
         {
             if(!plan.CanApply)throw new InvalidOperationException(string.Join(" ",plan.Errors));
-            foreach(var step in Apply(planId))yield return step;Notice("Server cabling complete. Save in the game to persist it.");
+            foreach(var step in Apply(planId))yield return step;Notice(san?"SAN cabling complete. Save in the game to persist it.":"Server cabling complete. Save in the game to persist it.");
         }
         serverRackMilliseconds=operation.ElapsedMilliseconds;
     }
@@ -196,7 +246,7 @@ internal static class WiringService
         // therefore run outside the game's main thread.
         var task=Task.Run(()=>
         {
-            var requested=path=="/api/template"?Planner.FromRack(captured.World,body.Deserialize<TemplateRequest>(Json)??throw new ArgumentException("Invalid rack template."),order):
+            var requested=path=="/api/san-rack"?SanRack.Connect(captured.World,body.GetProperty("rack").GetString()??"",savedPresets):path=="/api/template"?Planner.FromRack(captured.World,body.Deserialize<TemplateRequest>(Json)??throw new ArgumentException("Invalid rack template."),order):
                 body.GetProperty("wires").Deserialize<WireRequest[]>(Json)??throw new ArgumentException("Invalid wiring request.");
             var clock=Stopwatch.StartNew();var built=Planner.Build(captured.World,savedRules,requested,savedPresets,()=>captured.Graph(savedRules),captured.Hash);return (built,clock.ElapsedMilliseconds);
         });
@@ -233,7 +283,7 @@ internal static class WiringService
     static object State(string? knownRevision)
     {
         lock(gate)return new{status,error,busy,revision,ready=native!=null,world=knownRevision==revision.ToString()?null:native?.World,rules=new Dictionary<string,SectionRule>(rules),presets,bottomUp,plan,planId,expires,result,
-            timings=new{captureMs=native?.CaptureMilliseconds,rackCaptureMs=rackNative?.CaptureMilliseconds,planMs=planMilliseconds,reusedCapture,serverRackMs=serverRackMilliseconds,validationMs=validationMilliseconds,commitMs=commitMilliseconds,lastWorkSliceMs,maxWorkSliceMs,frames},shortcuts=new{planner=hotkey.ToString(),serverRack=serverKey.ToString(),rackHintVisible=NativeRackHint.Visible},orphanedRules=native==null?Array.Empty<string>():rules.Keys.Where(k=>!native.RuleIds.Contains(k)).ToArray()};
+            timings=new{captureMs=native?.CaptureMilliseconds,rackCaptureMs=rackNative?.CaptureMilliseconds,planMs=planMilliseconds,reusedCapture,serverRackMs=serverRackMilliseconds,validationMs=validationMilliseconds,commitMs=commitMilliseconds,lastWorkSliceMs,maxWorkSliceMs,frames},shortcuts=new{planner=hotkey.ToString(),serverRack=serverKey.ToString(),sanRack=sanSpec.Display,rackHintVisible=NativeRackHint.Visible,sanHintVisible=NativeRackHint.SanVisible},orphanedRules=native==null?Array.Empty<string>():rules.Keys.Where(k=>!native.RuleIds.Contains(k)).ToArray()};
     }
     static async Task Handle(HttpListenerContext ctx)
     {
@@ -283,7 +333,9 @@ internal static class WiringService
                             if(action!="connect"&&action!="disconnect")throw new ArgumentException("Choose connect or disconnect.");
                             var expected=action=="disconnect"?body.GetProperty("cables").Deserialize<int[]>(Json):null;
                             if(action=="disconnect"&&expected==null)throw new ArgumentException("Review the server cables first.");
-                            work=RackServers(body.GetProperty("rack").GetString()??"",action,expected).GetEnumerator();return;
+                            var san=body.TryGetProperty("scope",out var scope)&&scope.GetString()=="san";
+                            if(san&&action!="disconnect")throw new ArgumentException("Use SAN wiring to connect SAN cables.");
+                            work=RackServers(body.GetProperty("rack").GetString()??"",action,expected,san).GetEnumerator();return;
                         }
                         if(path=="/api/plan-remove")
                         {
@@ -308,7 +360,7 @@ internal static class WiringService
                             if(inherit)rules.Remove(key);else rules[key]=rule!;
                             plan=null;planId="";status=lane?"Overhead lane rule saved.":"Overhead rule saved.";busy=false;return;
                         }
-                        if(path=="/api/preview"||path=="/api/template")
+                        if(path=="/api/preview"||path=="/api/template"||path=="/api/san-rack")
                         {
                             work=Preview(path,body).GetEnumerator();return;
                         }

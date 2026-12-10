@@ -104,4 +104,32 @@ public static class Domain
         if (mode is not ("allow" or "deny")) throw new ArgumentException("Select an allow-list or deny-list policy.");
         return new(mode, ValidateVlans(values));
     }
+
+    public sealed record SanAssignment(string ServerId, long Gb);
+    public static SanAssignment[] PlanSanAssignments(long capacityGB, IReadOnlyDictionary<string, long> before, IEnumerable<SanAssignment> requested, IReadOnlySet<string> reachable)
+    {
+        var planned = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var item in requested)
+        {
+            if (string.IsNullOrWhiteSpace(item.ServerId)) throw new ArgumentException("Server ID is required.");
+            if (item.Gb < 0) throw new ArgumentException("Storage size must be a whole number of GB, zero or more.");
+            var current = before.TryGetValue(item.ServerId, out var existing) ? existing : 0;
+            if (item.Gb > current && !reachable.Contains(item.ServerId)) throw new InvalidOperationException(item.ServerId + " has no SAN path to this storage box.");
+            if (item.Gb == 0 && current == 0 && !reachable.Contains(item.ServerId)) throw new InvalidOperationException(item.ServerId + " has no storage on this box.");
+            if (!planned.TryAdd(item.ServerId, item.Gb)) throw new ArgumentException(item.ServerId + " is listed twice.");
+        }
+        if (planned.Count == 0) throw new ArgumentException("At least one storage assignment is required.");
+        var after = new Dictionary<string, long>(before, StringComparer.Ordinal);
+        foreach (var (id, gb) in planned) { if (gb == 0) after.Remove(id); else after[id] = gb; }
+        var beforeTotal = before.Values.Sum();
+        var total = after.Values.Sum();
+        // When a box is already over capacity (e.g. after disk removal), allow pure shrinks/releases
+        // so servers can be freed one by one, while rejecting any growth or non-reducing change.
+        if (total > capacityGB && (total >= beforeTotal || planned.Any(x => x.Value > (before.TryGetValue(x.Key, out var b) ? b : 0))))
+            throw new InvalidOperationException($"Requested {total} GB exceeds the box capacity of {capacityGB} GB.");
+        // Shrink first so that growing another server never hits the capacity limit midway.
+        return planned.OrderBy(x => x.Value - (before.TryGetValue(x.Key, out var b) ? b : 0))
+            .ThenBy(x => x.Key, StringComparer.Ordinal)
+            .Select(x => new SanAssignment(x.Key, x.Value)).ToArray();
+    }
 }

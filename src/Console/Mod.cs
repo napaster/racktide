@@ -16,7 +16,7 @@ namespace RackPilot;
 
 public sealed class Mod : MelonMod
 {
-    public const string Version = "0.3.4";
+    public const string Version = "0.3.5";
     const int Port = 8178;
     readonly ConcurrentQueue<Job> jobs = new();
     readonly string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -207,6 +207,7 @@ public sealed class Mod : MelonMod
                     "/api/change/preview" => await Main(() => GameBridge.ChangePreview(body)),
                     "/api/server/power" => await Main(() => GameBridge.SetServerPower(body)),
                     "/api/device/power" => await Main(() => GameBridge.SetDevicePower(body)),
+                    "/api/san/assign" => await Main(() => GameBridge.AssignSan(body)),
                     "/api/apply" => await Main(() => GameBridge.Apply(body)),
                     _ => throw new ArgumentException("Unknown API endpoint.")
                 };

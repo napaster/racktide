@@ -72,8 +72,11 @@ public static class Planner
         var source=world.Devices.Where(d=>d.RackId==template.ReferenceRack).ToArray();
         var target=world.Devices.Where(d=>d.RackId==template.TargetRack).ToArray();
         if(source.Length==0||target.Length==0)throw new ArgumentException("Both racks must contain equipment.");
+        // HBA cards are server attachments: their count may change with the
+        // server count, just like ordinary NICs. They are not fixed rack gear.
+        static bool ServerEndpoint(DeviceInfo d)=>d.Kind is "server" or "hba";
         var mapping=new Dictionary<string,string>();
-        foreach(var group in source.Where(d=>d.Kind!="server").GroupBy(d=>d.Kind+"|"+d.Model))
+        foreach(var group in source.Where(d=>!ServerEndpoint(d)).GroupBy(d=>d.Kind+"|"+d.Model))
         {
             var from=group.OrderByDescending(d=>d.Position.Y).ThenBy(d=>d.Id).ToArray();
             var to=target.Where(d=>d.Kind+"|"+d.Model==group.Key).OrderByDescending(d=>d.Position.Y).ThenBy(d=>d.Id).ToArray();
@@ -93,7 +96,7 @@ public static class Planner
         foreach(var wire in world.Wires.OrderBy(w=>w.Id))
         {
             var a=ports[wire.A];var b=ports[wire.B];
-            if(world.Devices.Any(d=>d.Kind=="server"&&(d.Id==a.DeviceId||d.Id==b.DeviceId)))continue;
+            if(world.Devices.Any(d=>ServerEndpoint(d)&&(d.Id==a.DeviceId||d.Id==b.DeviceId)))continue;
             if(!source.Any(d=>d.Id==a.DeviceId||d.Id==b.DeviceId))continue;
             if(source.Any(d=>d.Id==a.DeviceId)&&!mapping.ContainsKey(a.DeviceId)||source.Any(d=>d.Id==b.DeviceId)&&!mapping.ContainsKey(b.DeviceId))continue;
             PortInfo Pick(PortInfo old)
@@ -114,11 +117,14 @@ public static class Planner
             if(already>=ordinal)continue;
             var pa=Pick(a);used.Add(pa.Id);var pb=Pick(b);used.Add(pb.Id);result.Add(new(pa.Id,pb.Id,wire.Id));
         }
-        var targetServers=target.Where(d=>d.Kind=="server");
+        var targetServers=target.Where(ServerEndpoint);
         foreach(var server in bottomUp?targetServers.OrderBy(d=>d.Position.Y):targetServers.OrderByDescending(d=>d.Position.Y))
         {
-            var sample=source.Where(d=>d.Kind=="server"&&(server.ServerType>=0?d.ServerType==server.ServerType:d.Model==server.Model))
+            var sample=source.Where(d=>d.Kind==server.Kind&&(server.Kind=="hba"||
+                    (server.ServerType>=0?d.ServerType==server.ServerType:d.Model==server.Model)))
                 .OrderByDescending(d=>world.Wires.Count(w=>ports[w.A].DeviceId==d.Id||ports[w.B].DeviceId==d.Id)).ThenBy(d=>d.Id).FirstOrDefault();
+            // An unused/new HBA must not prevent copying an Ethernet template.
+            if(sample==null&&server.Kind=="hba")continue;
             if(sample==null)throw new ArgumentException("No reference server with the same hardware family as "+server.Name+".");
             foreach(var wire in world.Wires.Where(w=>ports[w.A].DeviceId==sample.Id||ports[w.B].DeviceId==sample.Id).OrderBy(w=>w.Id))
             {
@@ -129,7 +135,8 @@ public static class Planner
                     ??throw new ArgumentException("The target server's port layout does not match the reference family.");
                 if(world.Wires.Any(w=>(w.A==socket.Id&&ports[w.B].DeviceId==peer)||(w.B==socket.Id&&ports[w.A].DeviceId==peer)))continue;
                 if(socket.CableId>=0||used.Contains(socket.Id))throw new InvalidOperationException("Server port "+socket.Id+" is already occupied. Existing cabling is retained.");
-                var destination=world.Ports.Where(p=>p.DeviceId==peer&&p.Medium==oldPeer.Medium&&p.CableId<0&&!used.Contains(p.Id)).OrderBy(p=>p.Index).FirstOrDefault()
+                var available=world.Ports.Where(p=>p.DeviceId==peer&&p.Medium==oldPeer.Medium&&p.CableId<0&&!used.Contains(p.Id));
+                var destination=(server.Kind=="hba"?available.OrderByDescending(p=>p.Index):available.OrderBy(p=>p.Index)).FirstOrDefault()
                     ??throw new InvalidOperationException("No free compatible server-facing port on "+peer+".");
                 used.Add(socket.Id);used.Add(destination.Id);
                 result.Add(new(serverIsA?socket.Id:destination.Id,serverIsA?destination.Id:socket.Id,wire.Id));
