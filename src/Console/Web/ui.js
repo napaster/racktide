@@ -4,6 +4,31 @@ export const family = n => ['System X','RISC','Mainframe','GPU'][n] ?? 'Unknown'
 export const assigned = ip => !!ip && ip !== '0.0.0.0';
 export function duplicateAddresses(devices){const counts=new Map();for(const d of devices)if(d.kind==='server'&&assigned(d.ip)){const key=d.ip.split('.').map(Number).join('.');counts.set(key,(counts.get(key)||0)+1);}return new Set([...counts].filter(([,n])=>n>1).map(([ip])=>ip));}
 export const lifeState = d => d.status==='broken'?'broken':!(d.ratedSeconds>0||d.remainingSeconds>=0)?'unknown':d.remainingSeconds<=0?'critical':d.ratedSeconds>0&&d.remainingSeconds/d.ratedSeconds<=.15?'warning':'healthy';
+export function rackBaseY(rack){
+  if(Number.isFinite(rack?.y))return rack.y;
+  const ys=(rack?.slots||[]).map(s=>s?.y).filter(Number.isFinite);
+  return ys.length?Math.min(...ys):0;
+}
+export function rackFloors(racks,gap=2.5){
+  const ys=(racks||[]).map(rackBaseY).filter(Number.isFinite).sort((a,b)=>a-b);
+  if(!ys.length)return [{id:'f1',index:1,label:'Floor 1',base:0,min:-Infinity,max:Infinity}];
+  const groups=[[ys[0]]];
+  for(let i=1;i<ys.length;i++){
+    if(ys[i]-groups.at(-1).at(-1)>gap)groups.push([ys[i]]);
+    else groups.at(-1).push(ys[i]);
+  }
+  const bases=groups.map(g=>g.reduce((s,v)=>s+v,0)/g.length);
+  return bases.map((base,i)=>{
+    const min=i===0?-Infinity:Math.min(base-.2,Math.max((bases[i-1]+base)/2,base-.8));
+    const max=i===bases.length-1?Infinity:Math.min(bases[i+1]-.2,Math.max((base+bases[i+1])/2,bases[i+1]-.8));
+    return {id:`f${i+1}`,index:i+1,label:`Floor ${i+1}`,base,min,max};
+  });
+}
+export function rackFloor(rack,floors){
+  if(!floors?.length)return {id:'f1',index:1,label:'Floor 1',base:0,min:-Infinity,max:Infinity};
+  const y=rackBaseY(rack);
+  return floors.find(f=>y>=f.min&&y<f.max)||floors.at(-1);
+}
 export function floorLayout(racks){
   if(!racks.length)return {width:160,height:80,nodes:[]};
   const levels=values=>values.slice().sort((a,b)=>a-b).reduce((out,v)=>{if(!out.length||v-out.at(-1)>.04)out.push(v);return out;},[]);

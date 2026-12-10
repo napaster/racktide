@@ -26,6 +26,8 @@ public static class Domain
     public sealed record CablePair(CableEnd Source, CableEnd Target, bool Physical);
     // Logical network registries may retain removed or replaced equipment.
     // Only virtual endpoints need a fallback when no physical object exists.
+    public static string NetworkFallbackKind(bool isInternet, bool isCustomer, bool isPatchPanel, string fallbackType) =>
+        isInternet ? "internet" : isCustomer ? "customer" : isPatchPanel ? "patchpanel" : (fallbackType ?? "").ToLowerInvariant();
     public static bool IncludeNetworkFallback(string kind, bool referenced) => referenced && kind is "customer" or "internet" or "patchpanel";
     public static CablePair? ResolveCableEnds(IEnumerable<CableEnd> ends, string? activeSource, string? activeTarget)
     {
