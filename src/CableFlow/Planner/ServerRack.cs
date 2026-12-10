@@ -69,10 +69,12 @@ public static class ServerRack
             devices[pa.DeviceId].RackId==rack&&devices[pb.DeviceId].RackId==rack&&devices[pa.DeviceId].Kind=="server"&&devices[pb.DeviceId].Kind=="switch";
         return world.Wires.Where(w=>Pair(w.A,w.B)||Pair(w.B,w.A)).ToArray();
     }
-    public static WireRequest[] Connect(WorldInfo world,string rack,IReadOnlyList<CablePreset> presets)
+    public static WireRequest[] Connect(WorldInfo world,string rack,IReadOnlyList<CablePreset> presets,bool bottomUp=false)
     {
         if(!world.Racks.Any(r=>r.Id==rack))throw new ArgumentException("Select a placed rack.");
-        var servers=world.Devices.Where(d=>d.RackId==rack&&d.Kind=="server").OrderByDescending(d=>d.Position.Y).ThenBy(d=>d.Id).ToArray();
+        var rackServers=world.Devices.Where(d=>d.RackId==rack&&d.Kind=="server");
+        // Port 1 goes to the first server in the chosen order.
+        var servers=(bottomUp?rackServers.OrderBy(d=>d.Position.Y):rackServers.OrderByDescending(d=>d.Position.Y)).ThenBy(d=>d.Id).ToArray();
         if(servers.Length==0)throw new ArgumentException("There are no servers in this rack.");
         var pp=world.Ports.ToDictionary(p=>p.Id);
         Medium[] Media(PortInfo p)=>p.Family<0||p.ModuleId>=0?new[]{p.Medium}:world.Modules.Where(m=>m.Family==p.Family).Select(m=>m.Medium).Distinct().ToArray();

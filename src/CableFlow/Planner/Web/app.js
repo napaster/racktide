@@ -36,6 +36,7 @@ function peerMapping(){
   $('#peer-mapping').innerHTML=[...peers].filter(Boolean).map(id=>{const d=nn.get(id);return `<label>Distribution peer: ${esc(d.name)}<select data-peer="${esc(id)}">${options(world.devices.filter(n=>n.kind===d.kind&&n.model===d.model&&n.rackId!==reference).map(n=>[n.id,n.name]),saved.get(id)||id)}</select></label>`;}).join('');
 }
 function setView(next){if(next==='overhead')next='wiring';view=next;document.documentElement.dataset.cableView=next;for(const name of ['wiring','overhead','presets'])$('#'+name).hidden=!world||view!==name;document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-current',b.dataset.view===view?'page':'false'));}
+function orderLabels(){document.querySelectorAll('[data-server-order]').forEach(n=>n.textContent=state.bottomUp?'Order: bottom → top':'Order: top → bottom');}
 function renderDraft(){
   $('#draft').innerHTML=draft.map((w,i)=>`<p>${esc(portName(w.a))} ↔ ${esc(portName(w.b))} <button type="button" data-route-draft="${i}">${w.via?.length?`${w.via.length} waypoints`:'Choose route'}</button> <button type="button" data-remove="${i}" aria-label="Remove connection ${i+1}">×</button></p>`).join('');$('#preview-draft').hidden=draft.length===0;window.CableFlowWorkspace?.refresh();
 }
@@ -86,7 +87,7 @@ function drawMap(svg,overhead){
 async function poll(){
   try{
     if(window.parent!==window&&window.parent.document.querySelector('#cabling-workspace')?.hidden)return;
-    const r=await fetch('/cableflow/api/state?world='+revision);if(!r.ok)throw Error('Game connection unavailable');const s=await r.json();state=s;
+    const r=await fetch('/cableflow/api/state?world='+revision);if(!r.ok)throw Error('Game connection unavailable');const s=await r.json();state=s;orderLabels();
     $('#status').textContent=s.status;$('#cancel').hidden=!s.busy;$('#rescan').disabled=s.busy;if(s.error)showError(s.error);else if(lastPlan!==s.planId||lastBusy&&!s.busy)showError('');
     if(s.world){world=s.world;revision=s.revision;populate();}
     renderPresets();
@@ -108,6 +109,7 @@ async function recheckPlan(requests){
 document.addEventListener('click',guard(async e=>{
   const b=e.target.closest('button,[data-section]');if(!b||b.disabled)return;
   if(b.dataset.view)setView(b.dataset.view);
+  if(b.dataset.serverOrder!==undefined&&!state.busy){const next=!state.bottomUp;await post('server-order',{bottomUp:next});state.bottomUp=next;orderLabels();return;}
   if(b.dataset.workflow){document.querySelectorAll('[data-workflow]').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));$('#template-workflow').hidden=b.dataset.workflow!=='template';$('#custom-workflow').hidden=b.dataset.workflow!=='custom';}
   if(b.dataset.section)selectSection(b.dataset.section);if(b.dataset.lane)selectLane(b.dataset.lane);if(b.dataset.laneDefault)selectSection(selectedSection);
   if(b.id==='lane-inherit'){await post('rule',{id:selectedLane,inherit:true});delete state.rules[selectedLane];selectSection(selectedSection,selectedLane);}
