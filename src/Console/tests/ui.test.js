@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {duration,rate,allows,moveVlan,topology,assigned,floorLayout,compatibleSnapshotVersion,lifeState,powerState,allocationRoute,routeLayout,physicalRouteLayout,currentCustomerRoute,duplicateAddresses,routeVlanLabel} from '../Web/ui.js';
+import {duration,rate,allows,moveVlan,topology,assigned,floorLayout,rackFloors,rackFloor,compatibleSnapshotVersion,lifeState,powerState,allocationRoute,routeLayout,physicalRouteLayout,currentCustomerRoute,duplicateAddresses,routeVlanLabel} from '../Web/ui.js';
 import {edgeCurve,cableRate,bundleRate,mediumLabel,placeCableLabels,routeOrthogonalCable,placeCableTooltip} from '../Web/topology.js';
 import {denseTopology} from './topology-fixtures.js';
 import {topologyStructure,topologyOverview,compactTopology} from '../Web/layout.js';
@@ -111,6 +111,26 @@ test('floor plan shows the first row at the bottom without reversing its left-to
   assert.ok(byId.get(449).py>byId.get(453).py&&byId.get(453).py>byId.get(457).py);
   assert.ok(byId.get(449).px<byId.get(450).px);assert.equal(byId.get(449).px,byId.get(457).px);
   assert.ok(plan.nodes.every(n=>n.py>=0&&n.py+n.h<=plan.height));
+});
+test('rack floor clustering separates stacked floors while preserving single-floor saves',()=>{
+  const single=[{id:1,x:16.25,z:-14.52,slots:[{y:1.07},{y:3.12}]},{id:2,x:17.05,z:-14.52,slots:[{y:1.07},{y:3.12}]}];
+  assert.equal(rackFloors(single).length,1);
+  assert.equal(rackFloor(single[0],rackFloors(single)).id,'f1');
+  const stacked=[
+    {id:1,x:16.25,z:-14.52,slots:[{y:1.07},{y:3.12}]},
+    {id:2,x:17.05,z:-14.52,slots:[{y:1.07},{y:3.12}]},
+    {id:3,x:16.25,z:-14.52,slots:[{y:6.07},{y:8.12}]}
+  ];
+  const fls=rackFloors(stacked);
+  assert.equal(fls.length,2);
+  assert.equal(rackFloor(stacked[0],fls).id,'f1');
+  assert.equal(rackFloor(stacked[1],fls).id,'f1');
+  assert.equal(rackFloor(stacked[2],fls).id,'f2');
+  const firstPlan=floorLayout(stacked.filter(r=>rackFloor(r,fls).id==='f1'));
+  const secondPlan=floorLayout(stacked.filter(r=>rackFloor(r,fls).id==='f2'));
+  assert.equal(firstPlan.nodes.length,2);
+  assert.equal(secondPlan.nodes.length,1);
+  assert.equal(rackFloors([]).length,1);
 });
 test('capacities use readable units',()=>{assert.equal(rate(1),'1 Gbps');assert.equal(rate(.2),'200 Mbps');assert.equal(rate(25),'25 Gbps');assert.equal(rate(.00001),'10 Kbps');});
 test('countdowns and unassigned IPs',()=>{assert.equal(duration(0),'Expired');assert.equal(duration(3661),'1h 1m');assert.equal(duration(60),'1m 0s');assert.equal(assigned('0.0.0.0'),false);});
