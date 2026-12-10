@@ -66,7 +66,7 @@ public static class Planner
 
     // Copies topology, rather than choosing an unrelated nearest switch. Remote
     // distribution peers remain explicit and can be overridden before preview.
-    public static WireRequest[] FromRack(WorldInfo world,TemplateRequest template)
+    public static WireRequest[] FromRack(WorldInfo world,TemplateRequest template,bool bottomUp=false)
     {
         if(template.ReferenceRack==template.TargetRack)throw new ArgumentException("Choose a different target rack.");
         var source=world.Devices.Where(d=>d.RackId==template.ReferenceRack).ToArray();
@@ -114,7 +114,8 @@ public static class Planner
             if(already>=ordinal)continue;
             var pa=Pick(a);used.Add(pa.Id);var pb=Pick(b);used.Add(pb.Id);result.Add(new(pa.Id,pb.Id,wire.Id));
         }
-        foreach(var server in target.Where(d=>d.Kind=="server").OrderByDescending(d=>d.Position.Y))
+        var targetServers=target.Where(d=>d.Kind=="server");
+        foreach(var server in bottomUp?targetServers.OrderBy(d=>d.Position.Y):targetServers.OrderByDescending(d=>d.Position.Y))
         {
             var sample=source.Where(d=>d.Kind=="server"&&(server.ServerType>=0?d.ServerType==server.ServerType:d.Model==server.Model))
                 .OrderByDescending(d=>world.Wires.Count(w=>ports[w.A].DeviceId==d.Id||ports[w.B].DeviceId==d.Id)).ThenBy(d=>d.Id).FirstOrDefault();

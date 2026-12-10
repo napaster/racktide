@@ -260,6 +260,22 @@ static class WiringChecks
         Check(wrongFamily,"An unrelated server hardware family is not given a guessed wiring template");
         var json=JsonSerializer.Serialize(world,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase,Converters={new System.Text.Json.Serialization.JsonStringEnumConverter()}});
         if(Environment.GetEnvironmentVariable("CABLEFLOW_FIXTURE") is string fixture)File.WriteAllText(fixture,json);
+        // Server wiring order: top-down gives port 1 to the highest server; bottom-up gives port 1 to the lowest.
+        {
+            var orderedRack=serverRack with{
+                Devices=new[]{Node("sw1","r1"),Node("sw2","r1"),
+                    new DeviceInfo("srv-top","srv-top","server","Server","r1",new(0,2.5,0)),
+                    new DeviceInfo("srv-bot","srv-bot","server","Server","r1",new(0,1.2,0))},
+                Ports=new[]{Port("top-a","srv-top",0,0),Port("top-b","srv-top",1,0),Port("bot-a","srv-bot",0,0),Port("bot-b","srv-bot",1,0),
+                    Port("sw1a","sw1",0,0),Port("sw1b","sw1",1,0),Port("sw2a","sw2",0,0),Port("sw2b","sw2",1,0)}};
+            var topDown=ServerRack.Connect(orderedRack,"r1",PresetCatalog.Defaults(),bottomUp:false);
+            var bottomUp=ServerRack.Connect(orderedRack,"r1",PresetCatalog.Defaults(),bottomUp:true);
+            Check(topDown.Single(r=>r.A=="top-a").B=="sw1a"&&topDown.Single(r=>r.A=="bot-a").B=="sw1b","Top-down server wiring assigns switch port 1 to the highest server");
+            Check(bottomUp.Single(r=>r.A=="bot-a").B=="sw1a"&&bottomUp.Single(r=>r.A=="top-a").B=="sw1b","Bottom-up server wiring assigns switch port 1 to the lowest server");
+            var tplTop=Planner.FromRack(servers,new("r1","r2",new()),bottomUp:false);
+            var tplBot=Planner.FromRack(servers,new("r1","r2",new()),bottomUp:true);
+            Check(tplTop.Single(r=>r.A=="new-nic-1").B=="new-tor-1"&&tplBot.Single(r=>r.A=="new-nic-2").B=="new-tor-1","Rack template server copy respects the chosen top-down or bottom-up order");
+        }
         Console.WriteLine($"{count} wiring planner checks passed.");
     }
 }
