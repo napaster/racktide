@@ -189,6 +189,20 @@ static class WiringChecks
         Check(!LocalAccess.Allows("evil.example:8178",null,null,8178),"DNS rebinding hosts are refused");
         Check(!LocalAccess.Allows("127.0.0.1:8178","https://evil.example","cross-site",8178),"Foreign web origins are refused");
         Check(!LocalAccess.Allows("127.0.0.1:8178",null,"cross-site",8178),"Cross-site browser requests without Origin are refused");
+        Check(LocalAccess.WebAsset("/")=="index.html"&&LocalAccess.WebAsset("/overhead-map.js")=="overhead-map.js","Whitelisted CableFlow web assets resolve to their filename");
+        Check(LocalAccess.WebAsset("/../overhead-rules.json")==null&&LocalAccess.WebAsset("/web/app.js")==null&&LocalAccess.WebAsset("/unknown.js")==null,"Path traversal and unknown web asset paths are refused");
+        {
+            var tempRoot=Path.Combine(Path.GetTempPath(),"cableflow-web-check-"+Guid.NewGuid().ToString("N"));
+            try
+            {
+                var webDir=Path.Combine(tempRoot,"web");Directory.CreateDirectory(webDir);
+                var overrideFile=Path.Combine(webDir,"app.js");File.WriteAllText(overrideFile,"// override");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/app.js")==overrideFile,"Existing local web override file takes precedence over embedded assets");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/style.css")==null,"Missing local web override falls back to embedded resources");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/../overhead-rules.json")==null,"Local web override rejects non-whitelisted paths");
+            }
+            finally{if(Directory.Exists(tempRoot))Directory.Delete(tempRoot,true);}
+        }
         var middle=world with{Holders=world.Holders.Append(new HolderInfo("middle",null,"middle-section",new(5,3,.1))).ToArray()};
         var avoidMiddle=Planner.Build(middle,new Dictionary<string,SectionRule>{{"middle-section",new(Array.Empty<Medium>(),true,true)}},new[]{request});
         Check(avoidMiddle.CanApply&&avoidMiddle.Wires[0].Holders.Contains("h5"),"A learned long segment cannot skip the policy of an intermediate overhead section");
