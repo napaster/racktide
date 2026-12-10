@@ -189,6 +189,20 @@ static class WiringChecks
         Check(!LocalAccess.Allows("evil.example:8178",null,null,8178),"DNS rebinding hosts are refused");
         Check(!LocalAccess.Allows("127.0.0.1:8178","https://evil.example","cross-site",8178),"Foreign web origins are refused");
         Check(!LocalAccess.Allows("127.0.0.1:8178",null,"cross-site",8178),"Cross-site browser requests without Origin are refused");
+        Check(LocalAccess.WebAsset("/")=="index.html"&&LocalAccess.WebAsset("/overhead-map.js")=="overhead-map.js","Whitelisted CableFlow web assets resolve to their filename");
+        Check(LocalAccess.WebAsset("/../overhead-rules.json")==null&&LocalAccess.WebAsset("/web/app.js")==null&&LocalAccess.WebAsset("/unknown.js")==null,"Path traversal and unknown web asset paths are refused");
+        {
+            var tempRoot=Path.Combine(Path.GetTempPath(),"cableflow-web-check-"+Guid.NewGuid().ToString("N"));
+            try
+            {
+                var webDir=Path.Combine(tempRoot,"web");Directory.CreateDirectory(webDir);
+                var overrideFile=Path.Combine(webDir,"app.js");File.WriteAllText(overrideFile,"// override");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/app.js")==overrideFile,"Existing local web override file takes precedence over embedded assets");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/style.css")==null,"Missing local web override falls back to embedded resources");
+                Check(LocalAccess.LocalWebFile(tempRoot,"/../overhead-rules.json")==null,"Local web override rejects non-whitelisted paths");
+            }
+            finally{if(Directory.Exists(tempRoot))Directory.Delete(tempRoot,true);}
+        }
         var middle=world with{Holders=world.Holders.Append(new HolderInfo("middle",null,"middle-section",new(5,3,.1))).ToArray()};
         var avoidMiddle=Planner.Build(middle,new Dictionary<string,SectionRule>{{"middle-section",new(Array.Empty<Medium>(),true,true)}},new[]{request});
         Check(avoidMiddle.CanApply&&avoidMiddle.Wires[0].Holders.Contains("h5"),"A learned long segment cannot skip the policy of an intermediate overhead section");
@@ -260,6 +274,22 @@ static class WiringChecks
         Check(wrongFamily,"An unrelated server hardware family is not given a guessed wiring template");
         var json=JsonSerializer.Serialize(world,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase,Converters={new System.Text.Json.Serialization.JsonStringEnumConverter()}});
         if(Environment.GetEnvironmentVariable("CABLEFLOW_FIXTURE") is string fixture)File.WriteAllText(fixture,json);
+        // Server wiring order: top-down gives port 1 to the highest server; bottom-up gives port 1 to the lowest.
+        {
+            var orderedRack=serverRack with{
+                Devices=new[]{Node("sw1","r1"),Node("sw2","r1"),
+                    new DeviceInfo("srv-top","srv-top","server","Server","r1",new(0,2.5,0)),
+                    new DeviceInfo("srv-bot","srv-bot","server","Server","r1",new(0,1.2,0))},
+                Ports=new[]{Port("top-a","srv-top",0,0),Port("top-b","srv-top",1,0),Port("bot-a","srv-bot",0,0),Port("bot-b","srv-bot",1,0),
+                    Port("sw1a","sw1",0,0),Port("sw1b","sw1",1,0),Port("sw2a","sw2",0,0),Port("sw2b","sw2",1,0)}};
+            var topDown=ServerRack.Connect(orderedRack,"r1",PresetCatalog.Defaults(),bottomUp:false);
+            var bottomUp=ServerRack.Connect(orderedRack,"r1",PresetCatalog.Defaults(),bottomUp:true);
+            Check(topDown.Single(r=>r.A=="top-a").B=="sw1a"&&topDown.Single(r=>r.A=="bot-a").B=="sw1b","Top-down server wiring assigns switch port 1 to the highest server");
+            Check(bottomUp.Single(r=>r.A=="bot-a").B=="sw1a"&&bottomUp.Single(r=>r.A=="top-a").B=="sw1b","Bottom-up server wiring assigns switch port 1 to the lowest server");
+            var tplTop=Planner.FromRack(servers,new("r1","r2",new()),bottomUp:false);
+            var tplBot=Planner.FromRack(servers,new("r1","r2",new()),bottomUp:true);
+            Check(tplTop.Single(r=>r.A=="new-nic-1").B=="new-tor-1"&&tplBot.Single(r=>r.A=="new-nic-2").B=="new-tor-1","Rack template server copy respects the chosen top-down or bottom-up order");
+        }
         Console.WriteLine($"{count} wiring planner checks passed.");
     }
 }

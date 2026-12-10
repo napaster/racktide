@@ -13,7 +13,7 @@ const nodes=()=>{lookups();return lookupNodes;},ports=()=>{lookups();return look
 const portName=id=>{const p=ports().get(id);return p?`${nodes().get(p.deviceId)?.name||p.deviceId} · ${p.index+1}`:id;};
 const options=(items,selected)=>items.map(([id,text])=>`<option value="${esc(id)}" ${id===selected?'selected':''}>${esc(text)}</option>`).join('');
 function showError(message){$('#error').textContent=message||'';$('#error').hidden=!message;}
-async function post(path,body={}){showError('');const r=await fetch('/cableflow/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-CableFlow-Token':token},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');state.busy=true;$('#apply').disabled=true;}
+async function post(path,body={}){showError('');const r=await fetch('/cableflow/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-CableFlow-Token':token},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');state.busy=true;$('#apply').disabled=true;$('#rescan').disabled=true;}
 function guard(fn){return async e=>{try{await fn(e);}catch(error){showError(error.message);}};}
 function populate(){
   const saved={};for(const id of ['template-form','wire-form'])for(const el of $('#'+id).elements)if(el.name)saved[id+'/'+el.name]=el.value;
@@ -36,6 +36,7 @@ function peerMapping(){
   $('#peer-mapping').innerHTML=[...peers].filter(Boolean).map(id=>{const d=nn.get(id);return `<label>Distribution peer: ${esc(d.name)}<select data-peer="${esc(id)}">${options(world.devices.filter(n=>n.kind===d.kind&&n.model===d.model&&n.rackId!==reference).map(n=>[n.id,n.name]),saved.get(id)||id)}</select></label>`;}).join('');
 }
 function setView(next){if(next==='overhead')next='wiring';view=next;document.documentElement.dataset.cableView=next;for(const name of ['wiring','overhead','presets'])$('#'+name).hidden=!world||view!==name;document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-current',b.dataset.view===view?'page':'false'));}
+function orderLabels(){document.querySelectorAll('[data-server-order]').forEach(n=>n.textContent=state.bottomUp?'Order: bottom → top':'Order: top → bottom');}
 function renderDraft(){
   $('#draft').innerHTML=draft.map((w,i)=>`<p>${esc(portName(w.a))} ↔ ${esc(portName(w.b))} <button type="button" data-route-draft="${i}">${w.via?.length?`${w.via.length} waypoints`:'Choose route'}</button> <button type="button" data-remove="${i}" aria-label="Remove connection ${i+1}">×</button></p>`).join('');$('#preview-draft').hidden=draft.length===0;window.CableFlowWorkspace?.refresh();
 }
@@ -86,8 +87,8 @@ function drawMap(svg,overhead){
 async function poll(){
   try{
     if(window.parent!==window&&window.parent.document.querySelector('#cabling-workspace')?.hidden)return;
-    const r=await fetch('/cableflow/api/state?world='+revision);if(!r.ok)throw Error('Game connection unavailable');const s=await r.json();state=s;
-    $('#status').textContent=s.status;$('#cancel').hidden=!s.busy;if(s.error)showError(s.error);else if(lastPlan!==s.planId||lastBusy&&!s.busy)showError('');
+    const r=await fetch('/cableflow/api/state?world='+revision);if(!r.ok)throw Error('Game connection unavailable');const s=await r.json();state=s;orderLabels();
+    $('#status').textContent=s.status;$('#cancel').hidden=!s.busy;$('#rescan').disabled=s.busy;if(s.error)showError(s.error);else if(lastPlan!==s.planId||lastBusy&&!s.busy)showError('');
     if(s.world){world=s.world;revision=s.revision;populate();}
     renderPresets();
     if(!s.ready&&!s.busy&&Date.now()>retryAt){world=null;revision=-1;setView(view);$('#loading').hidden=false;$('#loading').textContent='Waiting for the loaded game…';retryAt=Date.now()+5000;await post('capture');}
@@ -108,6 +109,7 @@ async function recheckPlan(requests){
 document.addEventListener('click',guard(async e=>{
   const b=e.target.closest('button,[data-section]');if(!b||b.disabled)return;
   if(b.dataset.view)setView(b.dataset.view);
+  if(b.dataset.serverOrder!==undefined&&!state.busy){const next=!state.bottomUp;await post('server-order',{bottomUp:next});state.bottomUp=next;orderLabels();return;}
   if(b.dataset.workflow){document.querySelectorAll('[data-workflow]').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));$('#template-workflow').hidden=b.dataset.workflow!=='template';$('#custom-workflow').hidden=b.dataset.workflow!=='custom';}
   if(b.dataset.section)selectSection(b.dataset.section);if(b.dataset.lane)selectLane(b.dataset.lane);if(b.dataset.laneDefault)selectSection(selectedSection);
   if(b.id==='lane-inherit'){await post('rule',{id:selectedLane,inherit:true});delete state.rules[selectedLane];selectSection(selectedSection,selectedLane);}
@@ -118,7 +120,7 @@ document.addEventListener('click',guard(async e=>{
   if(b.dataset.routeRequest!==undefined&&!state.busy){const i=Number(b.dataset.routeRequest),requests=planRequests(),row=CableFlowReview.rows(state.plan).find(r=>r.index===i),style=row.wire||CableFlowReview.effective(world,requests[i]);openRoute({...requests[i],medium:style.medium,role:style.role},async(via,exact)=>{requests[i].via=via;requests[i].exactRoute=exact;await recheckPlan(requests);});}
   if(b.id==='preview-draft')await post('preview',{wires:draft});
   if(b.dataset.removeRequest!==undefined&&!state.busy){const requests=planRequests();requests.splice(Number(b.dataset.removeRequest),1);await recheckPlan(requests);}
-  if(b.id==='apply')await post('apply',{planId:state.planId});if(b.id==='cancel')await post('cancel');
+  if(b.id==='apply')await post('apply',{planId:state.planId});if(b.id==='cancel')await post('cancel');if(b.id==='rescan')await post('capture');
 }));
 document.addEventListener('submit',guard(async e=>{e.preventDefault();const f=e.target;if(f.id==='template-form'){const peerOverrides={};document.querySelectorAll('[data-peer]').forEach(s=>peerOverrides[s.dataset.peer]=s.value);await post('template',{referenceRack:f.referenceRack.value,targetRack:f.targetRack.value,peerOverrides});}if(f.id==='wire-form'){draft.push({a:f.aPort.value,b:f.bPort.value,referenceCable:f.reference.value?Number(f.reference.value):null,color:f.color.value,medium:f.medium.value,role:f.elements.role.value});renderDraft();}if(f.id==='rule-form'){const rule={media:[...f.querySelectorAll('[name=media]:checked')].map(e=>e.value),customer:f.trafficClass.value!=='other',internal:f.trafficClass.value!=='customer',role:f.laneRole.value,sameSide:!!f.elements.sameSide?.checked};const key=selectedLane||selectedSection;await post('rule',{id:key,rule});state.rules={...state.rules,[key]:rule};selectSection(selectedSection,selectedLane);}}));
 $('#template-form').referenceRack.addEventListener('change',peerMapping);for(const end of ['a','b']){$('#wire-form')[end+'Device'].addEventListener('change',()=>populatePorts(end));$('#wire-form')[end+'Port'].addEventListener('change',populateStyles);}$('#wire-form').reference.addEventListener('change',styleSelected);$('#section-search').addEventListener('input',renderOverhead);
