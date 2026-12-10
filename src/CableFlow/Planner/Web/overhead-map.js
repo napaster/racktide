@@ -48,7 +48,35 @@ const CableFlowMapGeometry=(() => {
   }
   function floors(world){
     const bases=clusterY((world?.racks||[]).map(r=>r.position?.y));
-    const oh=clusterY((world?.holders||[]).filter(h=>!h.rackId).map(h=>h.position?.y));
+    // Infer new floors from horizontal tray pieces, not from every anchor.
+    // A vertical riser must not join two ceiling levels into one average.
+    const sections=new Map((world?.sections||[]).map(s=>[s.id,s])),pieces=new Map(),loose=new Map(),levels=[];
+    for(const h of world?.holders||[]){
+      const p=h.position;if(h.rackId||h.connector||!p||![p.x,p.y,p.z].every(Number.isFinite))continue;
+      if(h.sectionId&&sections.has(h.sectionId)){
+        if(!sections.get(h.sectionId).overhead)continue;
+        if(!pieces.has(h.sectionId))pieces.set(h.sectionId,[]);pieces.get(h.sectionId).push(p);
+      }else{
+        // Older/partial snapshots lack section metadata. Collapse the interior
+        // of a dense vertical column while retaining its two ceiling endpoints.
+        const key=Math.round(p.x/.02)+','+Math.round(p.z/.02);
+        if(!loose.has(key))loose.set(key,[]);loose.get(key).push(p.y);
+      }
+    }
+    for(const points of pieces.values()){
+      const xs=points.map(p=>p.x),ys=points.map(p=>p.y).sort((a,b)=>a-b),zs=points.map(p=>p.z);
+      const vertical=ys.at(-1)-ys[0],horizontal=Math.hypot(Math.max(...xs)-Math.min(...xs),Math.max(...zs)-Math.min(...zs));
+      if(vertical>Math.max(.5,horizontal))continue;
+      levels.push(ys[Math.floor(ys.length/2)]);
+    }
+    for(const values of loose.values()){
+      const ys=[...new Set(values)].sort((a,b)=>a-b);let start=0;
+      for(let i=1;i<=ys.length;i++)if(i===ys.length||ys[i]-ys[i-1]>.75){
+        const run=ys.slice(start,i);start=i;
+        if(run.at(-1)-run[0]>2.5)levels.push(run[0],run.at(-1));else levels.push(...run);
+      }
+    }
+    const oh=clusterY(levels);
     for(const oy of oh)if(!bases.some(b=>oy>=b-.5&&oy<=b+3.8))bases.push(oy-2.3);
     if(!bases.length)bases.push(...clusterY((world?.devices||[]).filter(d=>!d.rackId).map(d=>d.position?.y)));
     bases.sort((a,b)=>a-b);

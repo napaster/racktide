@@ -92,3 +92,19 @@ test('overhead trays on an empty second floor still create a second floor entry'
   assert.equal(geometry.onFloor(fls,'f2',8.4),true);
   assert.equal(geometry.onFloor(fls,'f2',3.4),false);
 });
+test('a vertical riser cannot average two ceilings into a phantom floor',()=>{
+  const point=(id,y,sectionId)=>({id,rackId:null,sectionId,position:{x:0,y,z:0}});
+  const holders=[point('lower',3.4,'lower'),point('upper',8.4,'upper'),
+    ...Array.from({length:9},(_,i)=>point('riser-'+i,3.9+i*.5,'riser'))];
+  const racks=[{id:'lower-rack',position:{x:0,y:1,z:0}}];
+  for(const world of [
+    {racks,holders:holders.map(({sectionId,...h})=>h)},
+    {racks,holders,sections:['lower','upper','riser'].map(id=>({id,overhead:true}))},
+    {racks,holders:holders.map(h=>h.sectionId==='riser'?{...h,connector:true}:h)}
+  ]){
+    const floors=geometry.floors(world);
+    assert.equal(floors.length,2);
+    assert.equal(geometry.floorForY(floors,3.4).id,'f1');
+    assert.equal(geometry.floorForY(floors,8.4).id,'f2');
+  }
+});
