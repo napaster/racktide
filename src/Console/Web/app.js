@@ -190,7 +190,18 @@ function openDevice(id,tab='general'){
   if(tab==='connections'&&d.kind==='server')body='<h3 class="route-heading">Customer route</h3><div id="device-route" data-server="'+esc(id)+'"></div>';
   else if(tab==='connections')body=table(['Neighbor','Local port','Remote port','Cable','Medium','Capacity'],connections.map(l=>{
     const source=l.source===id,peer=source?l.target:l.source,local=source?l.sourcePort:l.targetPort,remote=source?l.targetPort:l.sourcePort;
-    return row('cable',`data-id="${l.id}"`,`<td>${esc(titleOf(peer))}</td><td>${local==null?'—':local+1}</td><td>${remote==null?'—':remote+1}</td><td>#${l.id}</td><td>${esc(l.media)}</td><td>${rate(l.speedGbps)}</td>`);
+    let peerLabel=titleOf(peer),remotePort=remote;
+    if(device(peer)?.kind==='patchpanel'){
+      let cur=peer;const seen=new Set([id,peer]);
+      while(device(cur)?.kind==='patchpanel'){
+        const next=state.links.find(x=>(x.source===cur&&!seen.has(x.target))||(x.target===cur&&!seen.has(x.source)));
+        if(!next)break;
+        const nId=next.source===cur?next.target:next.source,nPort=next.source===cur?next.targetPort:next.sourcePort;
+        seen.add(nId);cur=nId;
+        if(device(cur)?.kind!=='patchpanel'){peerLabel=`${titleOf(cur)} (via ${titleOf(peer)})`;remotePort=nPort;break;}
+      }
+    }
+    return row('cable',`data-id="${l.id}"`,`<td>${esc(peerLabel)}</td><td>${local==null?'—':local+1}</td><td>${remotePort==null?'—':remotePort+1}</td><td>#${l.id}</td><td>${esc(l.media)}</td><td>${rate(l.speedGbps)}</td>`);
   }).join(''));
   else if(tab==='ports')body=table(['Port','Connected device','Medium / capacity','Role','VLAN policy'],ports.map(p=>row('ports',`data-id="${esc(id)}" data-port="${p.port}"`,`<td>${p.port+1}</td><td>${esc(titleOf(p.peerId))}</td><td>${esc(p.media)} · ${rate(p.speedGbps)}</td><td>${esc(p.role)}</td><td>${esc(portSummary(p))}${p.automatic&&p.role==='access'?'<small>Automatic</small>':''}</td>`)).join(''));
   else body=`<div class="details-grid">${detail('Location',place(d))}${detail('Customer',customer(d.customerId)?.name||'-')}${detail('IP address',ipText(d))}${detail('VLAN',d.vlan||'—')}${detail('Model',d.model||kindName(d.kind))}${detail('Hardware family',d.serverType>=0?family(d.serverType):kindName(d.kind))}<div class="detail"><span>Status</span>${powerControl(d)}</div><div class="detail"><span>EOL countdown</span>${hasLife(d)?life(d):'—'}</div>${detail('Rated service life',d.ratedSeconds?duration(d.ratedSeconds):'—')}${detail('Physical connections',connections.length)}${d.rackId?detail('Mount source',d.placementSource):''}</div>${d.placementIssue||d.placementConflict?`<div class="notice warning">${esc(d.placementIssue||'The game reports overlapping mount positions. This device is listed separately until its physical placement can be verified.')}</div>`:''}`;

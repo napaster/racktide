@@ -96,6 +96,8 @@ Check(!Domain.IncludeNetworkFallback("switch",false) && !Domain.IncludeNetworkFa
 Check(!Domain.IncludeNetworkFallback("server",true) && !Domain.IncludeNetworkFallback("router",true) && !Domain.IncludeNetworkFallback("firewall",true),"Physical equipment requires native inventory independent of logical cable references");
 Check(Domain.IncludeNetworkFallback("customer",true) && Domain.IncludeNetworkFallback("internet",true) && Domain.IncludeNetworkFallback("patchpanel",true),"Referenced virtual and external endpoints retain their fallback records");
 Check(!Domain.IncludeNetworkFallback("customer",false) && !Domain.IncludeNetworkFallback("patchpanel",false),"Unreferenced logical endpoints do not create phantom nodes");
+Check(Domain.NetworkFallbackKind(false,false,true,"Switch")=="patchpanel" && Domain.IncludeNetworkFallback(Domain.NetworkFallbackKind(false,false,true,"Switch"),true),"Static wall patch-panel ports classified as Switch in native map retain patchpanel fallback");
+Check(Domain.NetworkFallbackKind(false,false,false,"Switch")=="switch" && !Domain.IncludeNetworkFallback(Domain.NetworkFallbackKind(false,false,false,"Switch"),true),"Non-patch-panel Switch entries still do not create phantom fallbacks");
 Func<System.Net.HttpListenerContext,Task> firstModule=_=>Task.CompletedTask;
 Func<System.Net.HttpListenerContext,Task> secondModule=_=>Task.CompletedTask;
 Check(!CablingModule.Available,"Console works with no Cabling module installed");

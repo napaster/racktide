@@ -324,7 +324,7 @@ public static partial class GameBridge
                 if (cable.Waypoints != null) length = CablePositions.GetPathLength(cable.Waypoints);
                 current = system.GetCableCurrentSpeed(id);
             }
-            if (speed <= 0 && ends?.Count == 2) speed = Math.Min(ends[0].Link.connectionSpeed, ends[1].Link.connectionSpeed);
+            if (speed <= 0 && ends?.Count > 0) speed = ends.Min(e => e.Link.connectionSpeed);
             if (length <= 0 && cablePositions != null)
             { var path = cablePositions.GetCablePositions(id); if (path != null && path.Count > 1) length = CablePositions.GetPathLength(path); }
             var lag = map.GetLACPGroupForCable(id);
@@ -339,11 +339,21 @@ public static partial class GameBridge
         if (map.devices != null) foreach (var entry in map.devices)
         {
             if (string.IsNullOrWhiteSpace(entry.Key) || ids.Contains(entry.Key)) continue;
-            var kind = map.IsInternetDevice(entry.Key) ? "internet" : entry.Value.Type == CableLink.TypeOfLink.Base ? "customer" : entry.Value.Type == CableLink.TypeOfLink.PatchPanel ? "patchpanel" : entry.Value.Type.ToString().ToLowerInvariant();
+            var kind = Domain.NetworkFallbackKind(
+                map.IsInternetDevice(entry.Key),
+                entry.Value.Type == CableLink.TypeOfLink.Base,
+                entry.Value.Type == CableLink.TypeOfLink.PatchPanel || map.IsPatchPanelPort(entry.Key),
+                entry.Value.Type.ToString());
             if (!Domain.IncludeNetworkFallback(kind, referencedIds.Contains(entry.Key))) { yield return 0; continue; }
             ids.Add(entry.Key);
             var name = kind == "customer" ? customers.FirstOrDefault(x => x.Id == entry.Value.CustomerID)?.Name : null;
             devices.Add(new DeviceRow { Id = entry.Key, Name = name ?? Name(entry.Key), Kind = kind, CustomerId = entry.Value.CustomerID }); yield return 0;
+        }
+        foreach (var refId in referencedIds)
+        {
+            if (string.IsNullOrWhiteSpace(refId) || ids.Contains(refId) || !map.IsPatchPanelPort(refId)) continue;
+            ids.Add(refId);
+            devices.Add(new DeviceRow { Id = refId, Name = Name(refId), Kind = "patchpanel" }); yield return 0;
         }
         links.RemoveAll(x => !ids.Contains(x.Source) || !ids.Contains(x.Target));
         captureStage = "port policies";
@@ -353,12 +363,21 @@ public static partial class GameBridge
             var cableId = cl != null && cl.cableIDsOnLink > 0 ? (int?)cl.cableIDsOnLink : null;
             var cable = cableId.HasValue ? links.FirstOrDefault(x => x.Id == cableId) : null;
             var peer = cable == null ? null : cable.Source == sw.switchId ? cable.Target : cable.Source;
+            var peerPort = cable == null ? null : cable.Source == sw.switchId ? cable.TargetPort : cable.SourcePort;
             if (peer != null && map.IsPatchPanelPort(peer))
-            { var resolved = map.ResolveThroughPatchPanel(peer, sw.switchId); if (!string.IsNullOrEmpty(resolved)) peer = resolved; }
+            {
+                var resolved = map.ResolveThroughPatchPanel(peer, sw.switchId);
+                if (!string.IsNullOrEmpty(resolved))
+                {
+                    var far = links.FirstOrDefault(x => x.Id != cable!.Id && ((x.Source == peer && x.Target == resolved) || (x.Target == peer && x.Source == resolved)));
+                    peer = resolved;
+                    peerPort = far == null ? null : far.Source == resolved ? far.SourcePort : far.TargetPort;
+                }
+            }
             var server = devices.FirstOrDefault(x => x.Id == peer && x.Kind == "server");
             var policy = PortPolicy.Read(sw, index);
             ports.Add(new(sw.switchId, index, policy.Mode == "deny" ? policy.Vlans.ToList() : new()) { Mode = policy.Mode, Vlans = policy.Vlans,
-                DeniedCount = policy.DeniedCount, CableId = cableId, PeerId = peer, PeerPort = cable == null ? null : cable.Source == sw.switchId ? cable.TargetPort : cable.SourcePort,
+                DeniedCount = policy.DeniedCount, CableId = cableId, PeerId = peer, PeerPort = peerPort,
                 Role = server != null ? "access" : cable != null ? "uplink" : "unused", ServerId = server?.Id, ExpectedVlan = server?.Vlan,
                 Automatic = server != null && PortPolicy.IsAutomatic(sw.switchId, index), Media = cable?.Media ?? "Unknown", SpeedGbps = cable?.SpeedGbps ?? (cl != null ? Domain.Gbps(cl.connectionSpeed) : 0) }); yield return 0;
         }
