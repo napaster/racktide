@@ -13,7 +13,7 @@ public static partial class GameBridge
     static string captureStage = "idle";
     public static class InventoryCache
     {
-        sealed record ItemRef(int Index, UsableObject Item, Server? Server, NetworkSwitch? Switch, bool Mounted);
+        sealed record ItemRef(int Index, UsableObject Item, Server? Server, NetworkSwitch? Switch, SanDevice? San, bool Mounted);
         sealed record RackRef(Rack Item, RackRow Row);
         sealed record CustomerRef(CustomerBase Item, string Signature);
         sealed record PortRef(NetworkSwitch Item, PortRow Row);
@@ -84,11 +84,15 @@ public static partial class GameBridge
         static void ColorChanged(UsableObject __instance) { if (__instance != null) Colors.Remove(__instance.GetInstanceID()); Invalidate(); }
         static void ServerPowerChanged(Server __instance) { if (__instance != null && Placed(__instance)) PublishPower(__instance.ServerID, __instance.isOn, __instance.isBroken); }
         static void NetworkPowerChanged(NetworkSwitch __instance) { if (__instance != null && Placed(__instance)) PublishPower(__instance.switchId, __instance.isOn, __instance.isBroken); }
+        static void SanPowerChanged(SanDevice __instance) { if (__instance != null && Placed(__instance)) PublishPower("object:" + __instance.GetInstanceID(), __instance.isOn); }
+        static double SanLoadGbps(int cableId) { try { return Math.Round(SanNetwork.GetCableLoadGbit(cableId), 6); } catch { return 0; } }
         public static void InstallRackEvents(HarmonyLib.Harmony harmony)
         {
             InventoryRegistry.Install(harmony);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Server), "PowerButton"), postfix: new HarmonyMethod(AccessTools.Method(typeof(InventoryCache), nameof(ServerPowerChanged))));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(NetworkSwitch), "PowerButton"), postfix: new HarmonyMethod(AccessTools.Method(typeof(InventoryCache), nameof(NetworkPowerChanged))));
+            var sanPower = AccessTools.DeclaredMethod(typeof(SanDevice), "PowerButton");
+            if (sanPower != null) harmony.Patch(sanPower, postfix: new HarmonyMethod(AccessTools.Method(typeof(InventoryCache), nameof(SanPowerChanged))));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(UsableObject), "ApplyCustomColorFromSaveValue"),
                 postfix: new HarmonyMethod(AccessTools.Method(typeof(InventoryCache), nameof(ColorChanged))));
         }
@@ -152,7 +156,7 @@ public static partial class GameBridge
                 var item = native.Native;
                 if (item != null && byHandle.TryGetValue(item.GetInstanceID(), out var row))
                 {
-                    itemRefs.Add(new(row.i, item, native.Server, native.Switch, item.currentRackPosition != null));
+                    itemRefs.Add(new(row.i, item, native.Server, native.Switch, native.San, item.currentRackPosition != null));
                     if (native.Switch != null)
                     {
                         switches[row.d.Id] = native.Switch;
@@ -275,6 +279,11 @@ public static partial class GameBridge
                             row.RemainingSeconds = sw.eolTime;
                             row.LifetimeStatus = Domain.Lifetime(row.RemainingSeconds, row.RatedSeconds, sw.isBroken);
                         }
+                        else if (entry.San != null)
+                        {
+                            var status = entry.San.isOn ? "on" : "off";
+                            if (status != row.Status) { Invalidate(); break; }
+                        }
                     }
                     else if (linkIndex < links!.Count)
                     {
@@ -286,7 +295,7 @@ public static partial class GameBridge
                             if (ends.Item1 != link.Source || ends.Item2 != link.Target) { Invalidate(); break; }
                         }
                         else if (CablePositions.instance?.rawLinkTransforms == null || !CablePositions.instance.rawLinkTransforms.ContainsKey(link.Id)) { Invalidate(); break; }
-                        links[linkIndex - 1] = link with { CurrentGbps = system.cables != null && system.cables.ContainsKey(link.Id) ? Domain.Gbps(system.GetCableCurrentSpeed(link.Id)) : 0 };
+                        links[linkIndex - 1] = link with { CurrentGbps = system.cables != null && system.cables.ContainsKey(link.Id) ? Domain.Gbps(system.GetCableCurrentSpeed(link.Id)) : link.IsSan ? SanLoadGbps(link.Id) : 0 };
                     }
                     else if (portIndex < ports.Length)
                     {

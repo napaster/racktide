@@ -42,6 +42,8 @@ public static partial class GameBridge
         public double WorldX { get; set; }
         public double WorldY { get; set; }
         public double WorldZ { get; set; }
+        public List<string>? Details { get; set; }
+        public SanBoxRow? San { get; set; }
         public DeviceRow Copy() => (DeviceRow)MemberwiseClone();
     }
     public sealed record SlotRow(int Index, int Uid, double Y, bool Used) { public double X { get; init; } public double Z { get; init; } }
@@ -80,6 +82,8 @@ public static partial class GameBridge
         public string MediaSource { get; init; } = "game";
         public double LengthMeters { get; init; }
         public int? LacpGroup { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool IsSan { get; init; }
     }
     public sealed record VlanRow(int Id, string Name);
     public sealed record State(bool Ready, string Stamp, string Scene, List<RackRow> Racks, List<DeviceRow> Devices,
@@ -96,6 +100,13 @@ public static partial class GameBridge
         public int ManagedAccessPorts { get; init; }
     }
 
+    public static bool RackHasSanSwitch(int rackInstanceId)
+    {
+        foreach (var item in InventoryRegistry.Items)
+            if (item.San != null && Placed(item.Native) && item.Native.TryCast<StorageSwitch>() != null && item.Native.currentRackPosition?.rack?.GetInstanceID() == rackInstanceId)
+                return true;
+        return false;
+    }
     static bool Placed(Component component) => component != null && component.gameObject.scene.IsValid()
         && component.gameObject.scene.isLoaded;
     static string Name(string id, Component? fallback = null)

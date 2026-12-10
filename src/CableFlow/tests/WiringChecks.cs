@@ -260,6 +260,104 @@ static class WiringChecks
         Check(wrongFamily,"An unrelated server hardware family is not given a guessed wiring template");
         var json=JsonSerializer.Serialize(world,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase,Converters={new System.Text.Json.Serialization.JsonStringEnumConverter()}});
         if(Environment.GetEnvironmentVariable("CABLEFLOW_FIXTURE") is string fixture)File.WriteAllText(fixture,json);
+        // SAN: servers added later take free switch ports instead of colliding with cabled ones,
+        // box links route through the topmost copper-side ring, and HBA cables stay on the opposite side.
+        {
+            var rackS=new RackInfo("rs","RS",new(30,0,0));
+            var sanPresets=new[]{new CablePreset("fa","A",Medium.Fibre,"#FF8800",CableRole.Primary),new CablePreset("fb","B",Medium.Fibre,"#00AAFF",CableRole.Backup)};
+            DeviceInfo Dev(string id,string kind,double y)=>new(id,id,kind,kind,"rs",new(30,y,0));
+            PortInfo P(string dev,int i,int cable=-1,double y=1)=>new(dev+":"+i,dev,i,Medium.Fibre,-1,-1,32,cable,new(30,y,0));
+            var devs=new[]{Dev("swA","storageswitch",3),Dev("swB","storageswitch",2.9),Dev("box","storagebox",2.5),
+                Dev("n1","hba",2.2),Dev("o1","hba",2.0),Dev("n2","hba",1.9),Dev("o2","hba",1.8),Dev("srv","server",1.5),Dev("tor","switch",3.1)};
+            var ports=new List<PortInfo>();
+            for(var i=0;i<8;i++){ports.Add(P("swA",i,i<2?100+i:i==7?200:i==6?201:-1,3));ports.Add(P("swB",i,i<2?110+i:i==7?210:i==6?211:-1,2.9));}
+            for(var i=0;i<4;i++)ports.Add(P("box",i,i<2?100+i:110+i-2,2.5));
+            ports.AddRange(new[]{P("o1",0,200,2.0),P("o1",1,210,2.0),P("o2",0,201,1.8),P("o2",1,211,1.8),P("n1",0,-1,2.2),P("n1",1,-1,2.2),P("n2",0,-1,1.9),P("n2",1,-1,1.9)});
+            ports.AddRange(new[]{new PortInfo("srv:0","srv",0,Medium.UTP,-1,-1,.2,50,new(29.8,1.5,0)),new PortInfo("tor:0","tor",0,Medium.UTP,-1,-1,.2,50,new(29.8,3.1,0))});
+            var sanHolders=new List<HolderInfo>();
+            for(var i=0;i<4;i++)
+            {
+                var y=1.5+i*.5;
+                sanHolders.Add(new($"cu-out-{i}","rs","cu-side",new(29.67,y,.1)));
+                sanHolders.Add(new($"cu-in-{i}","rs","cu-side",new(29.70,y,.1)));
+                sanHolders.Add(new($"san-out-{i}","rs","san-side",new(30.33,y,.1)));
+                sanHolders.Add(new($"san-in-{i}","rs","san-side",new(30.30,y,.1)));
+            }
+            var wires=new List<ExistingWire>{new(50,"srv:0","tor:0",Medium.UTP,"#1450FF",.2,new[]{"cu-out-0","cu-out-3"})};
+            void W(int id,string a,string b)=>wires.Add(new(id,a,b,Medium.Fibre,"#FF8800",32,Array.Empty<string>()));
+            W(100,"box:0","swA:0");W(101,"box:1","swA:1");W(110,"box:2","swB:0");W(111,"box:3","swB:1");
+            W(200,"o1:0","swA:7");W(210,"o1:1","swB:7");W(201,"o2:0","swA:6");W(211,"o2:1","swB:6");
+            var sWorld=world with{Racks=new[]{rackS},Devices=devs,Ports=ports.ToArray(),Holders=sanHolders.ToArray(),
+                Sections=new[]{new SectionInfo("cu-side","Copper side",new(29.68,2,.1),false),new SectionInfo("san-side","SAN side",new(30.32,2,.1),false)},
+                Edges=Array.Empty<EdgeInfo>(),Wires=wires.ToArray(),Lanes=null};
+            var add=SanRack.Connect(sWorld,"rs",sanPresets);
+            var targets=add.Select(r=>r.B).ToHashSet();
+            Check(add.Length==4&&targets.SetEquals(new[]{"swA:5","swA:4","swB:5","swB:4"}),"New HBA servers take the free storage switch ports, never ports already cabled");
+            Check(add.Single(r=>r.A=="n1:0").B=="swA:5"&&add.Single(r=>r.A=="n2:1").B=="swB:4","Free SAN ports are handed out top to bottom from the last free port down");
+            var sanPlan=Planner.Build(sWorld,new Dictionary<string,SectionRule>(),add,sanPresets);
+            Check(sanPlan.CanApply&&sanPlan.Wires.Length==4,"SAN HBA wiring plans cleanly on the side opposite copper");
+            Check(sanPlan.Wires.All(w=>w.Holders.All(h=>h.StartsWith("san-")&&!h.EndsWith("-3"))),"SAN HBA cables route on the opposite side and skip the topmost clip row");
+            Check(sanPlan.Wires.Where(w=>w.Role==CableRole.Primary).All(w=>w.Holders.All(h=>h.StartsWith("san-out-")))&&
+                sanPlan.Wires.Where(w=>w.Role==CableRole.Backup).All(w=>w.Holders.All(h=>h.StartsWith("san-in-"))),"SAN Primary uses the outer column and Backup uses the inner column");
+            var freshBoxWorld=sWorld with{Ports=sWorld.Ports.Select(p=>p.DeviceId=="box"||(p.DeviceId is "swA" or "swB"&&p.Index<2)?p with{CableId=-1}:p).ToArray(),
+                Wires=sWorld.Wires.Where(w=>w.Id is not (100 or 101 or 110 or 111)).ToArray()};
+            var boxPlan=Planner.Build(freshBoxWorld,new Dictionary<string,SectionRule>(),new[]{
+                new WireRequest("box:0","swA:0",Color:"#FF8800",Medium:Medium.Fibre,Role:CableRole.Primary),
+                new WireRequest("box:2","swB:0",Color:"#00AAFF",Medium:Medium.Fibre,Role:CableRole.Backup)},sanPresets);
+            Check(boxPlan.CanApply&&boxPlan.Wires.Single(w=>w.A=="box:0").Holders.SequenceEqual(new[]{"cu-in-3"})&&
+                boxPlan.Wires.Single(w=>w.A=="box:2").Holders.SequenceEqual(new[]{"cu-out-3"}),"Storage box links split across inner (Primary) and outer (Backup) top rings on the copper side");
+            var fullSan=sWorld with{Ports=sWorld.Ports.Select(p=>p.DeviceId=="swA"&&p.Index is 2 or 3 or 4 or 5?p with{CableId=999}:p).ToArray()};
+            var noPort=false;try{SanRack.Connect(fullSan,"rs",sanPresets);}catch(InvalidOperationException e){noPort=e.Message.Contains("No free port");}
+            Check(noPort,"A full storage switch reports no free port instead of a collision");
+            var san=SanRack.Connections(sWorld,"rs");
+            Check(san.Length==8&&san.All(w=>w.Id is 100 or 101 or 110 or 111 or 200 or 201 or 210 or 211),"SAN disconnect lists box and HBA cables to the storage switches in the rack");
+            var wiredSan=sWorld with{Ports=sWorld.Ports.Select(p=>p.DeviceId is "n1" or "n2"?p with{CableId=300}:p).ToArray()};
+            Check(SanRack.Connect(wiredSan,"rs",sanPresets,allowEmpty:true).Length==0,"SAN toggle receives an empty request list when all SAN ports are already wired");
+            var altF10=ShortcutSpec.Parse("Alt+F10",new(ShortcutModifiers.None,"None"));
+            Check(altF10.Modifiers==ShortcutModifiers.Alt&&altF10.KeyName=="F10"&&altF10.Display=="Alt+F10"&&altF10.Matches(ShortcutModifiers.Alt)&&!altF10.Matches(ShortcutModifiers.None),"Alt+F10 parses cleanly and does not trigger without Alt");
+            var shiftF10=ShortcutSpec.Parse("Shift+F10",altF10);
+            Check(shiftF10.Modifiers==ShortcutModifiers.Shift&&shiftF10.Display=="Shift+F10"&&!shiftF10.Matches(ShortcutModifiers.Alt),"Alternative modifier shortcuts like Shift+F10 parse cleanly");
+            var disabledSan=ShortcutSpec.Parse("None",altF10);
+            Check(disabledSan.IsNone&&disabledSan.Display=="None"&&!disabledSan.Matches(ShortcutModifiers.None),"None disables the SAN rack shortcut");
+            // Off-centre rack pivot with no copper cables yet: UTP switch ports select the copper side.
+            var offPivotRack=new RackInfo("rso","RSO",new(40,0,0));
+            var rsoHolders=Enumerable.Range(0,5).SelectMany(i=>new[]{
+                new HolderInfo($"l-out-{i}","rso","l-side",new(40.00,1.0+i*.35,.1)),
+                new HolderInfo($"l-in-{i}","rso","l-side",new(40.03,1.0+i*.35,.1)),
+                new HolderInfo($"r-in-{i}","rso","r-side",new(40.63,1.0+i*.35,.1)),
+                new HolderInfo($"r-out-{i}","rso","r-side",new(40.66,1.0+i*.35,.1))
+            }).ToArray();
+            var rsoDevs=new[]{
+                new DeviceInfo("acc","acc","switch","Switch","rso",new(40.33,2.6,0)),
+                new DeviceInfo("sbox","sbox","storagebox","Box","rso",new(40.33,2.2,0)),
+                new DeviceInfo("sswA","sswA","storageswitch","SSW","rso",new(40.33,2.0,0)),
+                new DeviceInfo("sswB","sswB","storageswitch","SSW","rso",new(40.33,1.9,0)),
+                new DeviceInfo("shba","shba","hba","HBA","rso",new(40.33,1.1,0))
+            };
+            var rsoPorts=new[]{
+                new PortInfo("acc:0","acc",0,Medium.UTP,-1,-1,1,-1,new(40.15,2.6,0)),
+                new PortInfo("acc:1","acc",1,Medium.Fibre,0,2,10,-1,new(40.55,2.6,0)),
+                new PortInfo("sbox:0","sbox",0,Medium.Fibre,-1,-1,32,-1,new(40.20,2.2,0)),
+                new PortInfo("sbox:1","sbox",1,Medium.Fibre,-1,-1,32,-1,new(40.40,2.2,0)),
+                new PortInfo("sswA:0","sswA",0,Medium.Fibre,-1,-1,32,-1,new(40.20,2.0,0)),
+                new PortInfo("sswA:1","sswA",1,Medium.Fibre,-1,-1,32,-1,new(40.35,2.0,0)),
+                new PortInfo("sswB:0","sswB",0,Medium.Fibre,-1,-1,32,-1,new(40.20,1.9,0)),
+                new PortInfo("sswB:1","sswB",1,Medium.Fibre,-1,-1,32,-1,new(40.35,1.9,0)),
+                new PortInfo("shba:0","shba",0,Medium.Fibre,-1,-1,32,-1,new(40.25,1.1,0)),
+                new PortInfo("shba:1","shba",1,Medium.Fibre,-1,-1,32,-1,new(40.30,1.1,0))
+            };
+            var rsoWorld=world with{Racks=new[]{offPivotRack},Devices=rsoDevs,Ports=rsoPorts,Holders=rsoHolders,
+                Sections=new[]{new SectionInfo("l-side","Left",new(40.01,1.7,.1),false),new SectionInfo("r-side","Right",new(40.65,1.7,.1),false)},
+                Wires=Array.Empty<ExistingWire>(),Edges=Array.Empty<EdgeInfo>(),Lanes=null};
+            var emptyCopperSan=Planner.Build(rsoWorld,new Dictionary<string,SectionRule>(),SanRack.Connect(rsoWorld,"rso",sanPresets),sanPresets);
+            Check(emptyCopperSan.CanApply&&emptyCopperSan.Wires.Length==4,"SAN plan routes cleanly even before any copper cables are laid");
+            Check(emptyCopperSan.Wires.Single(w=>w.A=="sbox:0").Holders.SequenceEqual(new[]{"l-in-4"})&&
+                emptyCopperSan.Wires.Single(w=>w.A=="sbox:1").Holders.SequenceEqual(new[]{"l-out-4"}),"Box jumpers split inner (Primary) and outer (Backup) top rings on the inferred copper side");
+            Check(emptyCopperSan.Wires.Single(w=>w.A=="shba:0").Holders.All(h=>h.StartsWith("r-out-")&&h!="r-out-4")&&
+                emptyCopperSan.Wires.Single(w=>w.A=="shba:1").Holders.All(h=>h.StartsWith("r-in-")&&h!="r-in-4"),"HBA cables use outer/inner columns on the opposite side even with an off-centre rack pivot");
+            var mixedSan=Planner.Build(rsoWorld,new Dictionary<string,SectionRule>(),new[]{new WireRequest("shba:0","acc:1",Color:"#FF8800",Medium:Medium.Fibre)},sanPresets);
+            Check(!mixedSan.CanApply&&mixedSan.Errors.Any(e=>e.Contains("SAN ports can only connect")),"Manual SAN-to-non-SAN cabling in the same rack is rejected");
+        }
         Console.WriteLine($"{count} wiring planner checks passed.");
     }
 }

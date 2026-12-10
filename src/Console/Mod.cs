@@ -207,6 +207,7 @@ public sealed class Mod : MelonMod
                     "/api/change/preview" => await Main(() => GameBridge.ChangePreview(body)),
                     "/api/server/power" => await Main(() => GameBridge.SetServerPower(body)),
                     "/api/device/power" => await Main(() => GameBridge.SetDevicePower(body)),
+                    "/api/san/assign" => await Main(() => GameBridge.AssignSan(body)),
                     "/api/apply" => await Main(() => GameBridge.Apply(body)),
                     _ => throw new ArgumentException("Unknown API endpoint.")
                 };

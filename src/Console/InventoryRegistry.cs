@@ -10,7 +10,7 @@ public static partial class GameBridge
     // Scene searches happen once after loading. Movement and placement reuse these native references.
     static class InventoryRegistry
     {
-        internal sealed record Item(UsableObject Native, Server? Server, NetworkSwitch? Switch);
+        internal sealed record Item(UsableObject Native, Server? Server, NetworkSwitch? Switch, SanDevice? San);
         static readonly Dictionary<int, Item> items = new();
         static readonly Dictionary<int, Rack> racks = new();
         static readonly Dictionary<int, CustomerBase> customers = new();
@@ -20,12 +20,12 @@ public static partial class GameBridge
         public static Rack[] Racks => racks.Values.ToArray();
         public static CustomerBase[] Customers => customers.Values.ToArray();
 
-        public static void Reset() { seeded = false; items.Clear(); racks.Clear(); customers.Clear(); Colors.Clear(); }
+        public static void Reset() { seeded = false; items.Clear(); racks.Clear(); customers.Clear(); Colors.Clear(); sanSkipLogged.Clear(); }
         static void TrackItem(UsableObject item)
         {
             if (item == null || !Placed(item)) return;
             var id = item.GetInstanceID();
-            if (!items.ContainsKey(id)) items[id] = new(item, item.TryCast<Server>(), item.TryCast<NetworkSwitch>());
+            if (!items.ContainsKey(id)) items[id] = new(item, item.TryCast<Server>(), item.TryCast<NetworkSwitch>(), item.TryCast<SanDevice>());
         }
         public static IEnumerable<int> Seed()
         {
@@ -53,13 +53,15 @@ public static partial class GameBridge
                 var hook = new HarmonyMethod(AccessTools.Method(typeof(InventoryRegistry), handler));
                 harmony.Patch(method, prefix: before ? hook : null, postfix: before ? null : hook);
             }
-            foreach (var type in new[] { typeof(UsableObject), typeof(Server), typeof(NetworkSwitch), typeof(PatchPanel) })
+            foreach (var type in new[] { typeof(UsableObject), typeof(Server), typeof(NetworkSwitch), typeof(PatchPanel), typeof(SanDevice), typeof(StorageBox), typeof(StorageSwitch) })
             {
                 Patch(type, "Awake", nameof(ItemChanged)); Patch(type, "OnDestroy", nameof(ItemRemoved), true);
             }
             Patch(typeof(Server), "ServerInsertedInRack", nameof(ItemChanged));
             Patch(typeof(NetworkSwitch), "SwitchInsertedInRack", nameof(ItemChanged));
             Patch(typeof(PatchPanel), "InsertedInRack", nameof(ItemChanged));
+            Patch(typeof(SanDevice), "InsertedInRack", nameof(ItemChanged));
+            Patch(typeof(StorageSwitch), "InsertedInRack", nameof(ItemChanged));
             Patch(typeof(Rack), "Awake", nameof(RackChanged)); Patch(typeof(Rack), "OnDestroy", nameof(RackRemoved), true);
             Patch(typeof(CustomerBase), "Awake", nameof(CustomerChanged)); Patch(typeof(CustomerBase), "OnDestroy", nameof(CustomerRemoved), true);
         }

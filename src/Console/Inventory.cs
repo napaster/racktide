@@ -90,6 +90,54 @@ public static partial class GameBridge
         return list.Length > 0 && list.All(x => !x.Link.isSFPPort && !x.Link.isFibrePort) ? "UTP" : "Unknown";
     }
 
+    static DeviceRow SanInfo(UsableObject item, DeviceRow row)
+    {
+        try
+        {
+            var san = item.TryCast<SanDevice>();
+            if (san == null) return row;
+            row.Status = san.isOn ? "on" : "off";
+            var d = new List<string>();
+            static string Tb(double gb) => gb >= 1000 ? (gb / 1000).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " TB" : gb.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " GB";
+            var box = item.TryCast<StorageBox>();
+            if (box != null)
+            {
+                var slots = box.diskSlots?.Length ?? 0;
+                d.Add($"Disks: {box.diskCount} / {slots}");
+                var sizes = box.diskSizes;
+                if (sizes != null && sizes.Count > 0)
+                {
+                    var list = new List<int>(); for (var i = 0; i < sizes.Count; i++) list.Add(sizes[i]);
+                    d.Add("Disk sizes: " + string.Join(", ", list.GroupBy(x => x).OrderByDescending(g => g.Key).Select(g => Tb(g.Key) + " x" + g.Count())));
+                }
+                d.Add("Raw capacity: " + Tb(box.rawCapacityGB));
+                d.Add("Usable capacity: " + Tb(box.usableCapacityGB) + (box.IsProtected ? " (N+2 protected)" : " (no protection)"));
+                long total = 0; var entries = new List<(string Key, long Value)>();
+                var map = box.assignedGB;
+                if (map != null) foreach (var e in map) { total += e.Value; entries.Add((e.Key, e.Value)); }
+                var assigned = entries.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => e.Key + ": " + Tb(e.Value)).ToList();
+                d.Add("Assigned: " + Tb(total) + (assigned.Count > 0 ? " — " + string.Join(", ", assigned) : ""));
+                try { row.San = SanBox(box); } catch (Exception ex) { MelonLoader.MelonLogger.Warning("RackPilot SAN servers: " + ex.Message); }
+            }
+            var sw = item.TryCast<StorageSwitch>();
+            if (sw != null)
+            {
+                d.Add($"Used ports: {sw.GetUsedPortCount()} / {sw.sanPorts?.Length ?? 0}");
+                d.Add("Throughput: " + sw.GetThroughputGbit().ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " Gbit/s");
+            }
+            if (!string.IsNullOrWhiteSpace(san.deviceId)) d.Add("Device ID: " + san.deviceId);
+            row.Details = d;
+        }
+        catch (Exception ex) { MelonLoader.MelonLogger.Warning("RackPilot SAN info: " + ex.Message); }
+        return row;
+    }
+
+    static readonly HashSet<int> sanSkipLogged = new();
+    static void SanSkip(UsableObject item)
+    {
+        if (sanSkipLogged.Add(item.GetInstanceID())) MelonLoader.MelonLogger.Msg($"RackPilot: SAN device without rack position: {item.name} uid={item.rackPositionUID}");
+    }
+
     static string DeviceColor(UsableObject item, string kind)
     {
         var handle = item.GetInstanceID();
@@ -196,6 +244,7 @@ public static partial class GameBridge
             row.Status = s.isBroken ? "broken" : s.isOn ? "on" : "off";
             row.RemainingSeconds = s.eolTime; row.RatedSeconds = (int)Math.Round((s.shopItemSO?.eol ?? 0) * 3600);
             row.LifetimeStatus = Domain.Lifetime(row.RemainingSeconds, row.RatedSeconds, s.isBroken); row.Vlan = ServerVlan(s);
+            try { var hba = s.insertedHBA; if (hba != null) row.Details = new() { "HBA: " + (hba.ports?.Length ?? 0) + " ports (local ports 101+)" }; } catch { }
             devices.Add(row); yield return 0;
         }
         captureStage = "switches";
@@ -228,7 +277,8 @@ public static partial class GameBridge
         foreach (var entry in registryItems)
         {
             var item = entry.Native;
-            if (item != null && Placed(item) && item.currentRackPosition != null && entry.Server == null && entry.Switch == null && !handles.Contains(item.GetInstanceID())) devices.Add(Device(item, "object:" + item.GetInstanceID(), item.TryCast<PatchPanel>() != null ? "patchpanel" : "equipment", racks, mounts));
+            if (item != null && Placed(item) && item.currentRackPosition != null && entry.Server == null && entry.Switch == null && !handles.Contains(item.GetInstanceID())) devices.Add(SanInfo(item, Device(item, "object:" + item.GetInstanceID(), item.TryCast<PatchPanel>() != null ? "patchpanel" : "equipment", racks, mounts)));
+            else if (item != null && Placed(item) && item.currentRackPosition == null && item.TryCast<SanDevice>() != null && !handles.Contains(item.GetInstanceID())) SanSkip(item);
             yield return 0;
         }
         foreach (var group in devices.Where(x => x.RackId.HasValue).GroupBy(x => x.RackId))
@@ -277,6 +327,22 @@ public static partial class GameBridge
             var nativePorts = server.cablelinks;
             if (nativePorts != null) for (var i = 0; i < nativePorts.Length; i++) { AddEndpoint(server.ServerID, i, nativePorts[i]); yield return 0; }
         }
+        var sanCables = new HashSet<int>();
+        foreach (var native in registryItems)
+        {
+            var san = native.Native == null ? null : native.Native.TryCast<SanDevice>();
+            if (san == null || !Placed(san)) continue;
+            var sanPorts = san.sanPorts;
+            if (sanPorts != null) for (var i = 0; i < sanPorts.Length; i++) { AddEndpoint("object:" + san.GetInstanceID(), i, sanPorts[i]); if (sanPorts[i] != null && sanPorts[i].cableIDsOnLink > 0) sanCables.Add(sanPorts[i].cableIDsOnLink); yield return 0; }
+        }
+        foreach (var native in registryItems)
+        {
+            var server = native.Server;
+            if (server == null || !Placed(server) || string.IsNullOrWhiteSpace(server.ServerID)) continue;
+            HBACard? hba = null; try { hba = server.insertedHBA; } catch { }
+            var hbaPorts = hba?.ports;
+            if (hbaPorts != null) for (var i = 0; i < hbaPorts.Length; i++) { AddEndpoint(server.ServerID, 100 + i, hbaPorts[i]); if (hbaPorts[i] != null && hbaPorts[i].cableIDsOnLink > 0) sanCables.Add(hbaPorts[i].cableIDsOnLink); yield return 0; }
+        }
         // Customer wall sockets are physical endpoints too. The active network
         // omits their cable when the far switch is off, so never use it as the
         // only source of customer-to-switch connections.
@@ -324,13 +390,23 @@ public static partial class GameBridge
                 if (cable.Waypoints != null) length = CablePositions.GetPathLength(cable.Waypoints);
                 current = system.GetCableCurrentSpeed(id);
             }
+            if (sanCables.Contains(id) && ends != null && ends.Count > 0)
+            {
+                try
+                {
+                    var g = ends.Min(e => SanNetwork.GetLinkSpeedGbit(e.Link));
+                    if (g > 0) speed = g / 5.0;
+                    current = SanNetwork.GetCableLoadGbit(id) / 5.0;
+                }
+                catch { }
+            }
             if (speed <= 0 && ends?.Count == 2) speed = Math.Min(ends[0].Link.connectionSpeed, ends[1].Link.connectionSpeed);
             if (length <= 0 && cablePositions != null)
             { var path = cablePositions.GetCablePositions(id); if (path != null && path.Count > 1) length = CablePositions.GetPathLength(path); }
             var lag = map.GetLACPGroupForCable(id);
             links.Add(CableMedia.Resolve(new(id, pair.Source.DeviceId, pair.Target.DeviceId, speed) { Physical = pair.Physical, SourcePort = pair.Source.Port, TargetPort = pair.Target.Port,
                 Media = Medium(ends, id), Connector = ends?.Any(x => x.Link.isSFPPort || x.Link.insertedSFP != null) == true ? "SFP" : "",
-                SpeedGbps = Domain.Gbps(speed), CurrentGbps = Domain.Gbps(current), LengthMeters = Math.Round(length, 2), LacpGroup = lag?.groupId })); yield return 0;
+                SpeedGbps = Domain.Gbps(speed), CurrentGbps = Domain.Gbps(current), LengthMeters = Math.Round(length, 2), LacpGroup = lag?.groupId, IsSan = sanCables.Contains(id) })); yield return 0;
         }
         var ids = devices.Select(x => x.Id).ToHashSet();
         foreach (var customerPort in physicalCustomers.Values)
@@ -372,7 +448,8 @@ public static partial class GameBridge
 
     // Only detached managed DTOs are hashed; automatic captures perform this work off Unity's thread.
     static string ConfigurationStamp(State state) => Guard.Hash(new { racks = state.Racks,
-        devices = state.Devices.Select(x => new { x.Id, x.Name, x.Model, x.Color, x.RackId, x.Row, x.Height, x.PlacementIssue, x.PlacementConflict, x.Ip, x.CustomerId, x.ServerType, x.AppId, x.Status, x.Vlan }),
+        devices = state.Devices.Select(x => new { x.Id, x.Name, x.Model, x.Color, x.RackId, x.Row, x.Height, x.PlacementIssue, x.PlacementConflict, x.Ip, x.CustomerId, x.ServerType, x.AppId, x.Status, x.Vlan,
+            Details = x.Details?.Where(line => !line.StartsWith("Throughput:", StringComparison.Ordinal)).ToArray(), x.San }),
         customers = state.Customers, routers = state.Routers, firewalls = state.Firewalls, ports = state.Ports,
         links = state.Links.Select(x => new { x.Id, x.Source, x.Target, x.SourcePort, x.TargetPort, x.SpeedGbps, x.Media, x.LacpGroup }) });
     static string AccessPolicyStamp(State state) => Guard.Hash(state.Ports.Select(p => new { p.DeviceId, p.Port, p.ServerId, p.ExpectedVlan, p.Automatic, p.CableId }));

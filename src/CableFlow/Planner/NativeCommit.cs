@@ -20,7 +20,7 @@ internal static class NativeCommit
             var a=native.Ports[wire.A];var b=native.Ports[wire.B];
             void Available()
             {
-                if(a==null||b==null||a.cableIDsOnLink>=0||b.cableIDsOnLink>=0)throw new InvalidOperationException("An endpoint changed or became occupied. Remaining operations stopped.");
+                if(a==null||b==null||Busy(a)||Busy(b))throw new InvalidOperationException("An endpoint changed or became occupied. Remaining operations stopped.");
                 if(a.parentServer?.isBroken==true||b.parentServer?.isBroken==true||a.parentSwitch?.isBroken==true||b.parentSwitch?.isBroken==true)
                     throw new InvalidOperationException("An endpoint is broken.");
             }
@@ -68,10 +68,20 @@ internal static class NativeCommit
             b.isEndPoint=true;cp.AssignNewPosition(id,b.transform,false,true,b.typeOfLink,lastServer);b.cableIDsOnLink=id;
             var positions=cp.GetCablePositions(id);
             if(!cp.IsCableComplete(id)||positions==null||positions.Count<2)throw new InvalidOperationException("Cable completion was not confirmed. Inspect the partial operation before retrying.");
-            NetworkMap.instance.RegisterCableConnection(id,positions[0],positions[positions.Count-1],a.typeOfLink,b.typeOfLink,a.switchID,b.switchID,a.CustomerID,b.CustomerID,firstServer,lastServer);
-            a.parentServer?.RegisterLink(a);b.parentServer?.RegisterLink(b);
-            if(a.parentSwitch!=null&&!a.parentSwitch.isOn)a.parentSwitch.HandleNewCableWhileOff(id);
-            if(b.parentSwitch!=null&&!b.parentSwitch.isOn)b.parentSwitch.HandleNewCableWhileOff(id);
+            if(IsSan(a)||IsSan(b))
+            {
+                // The game keeps SAN cables out of the network map
+                // (WaypointInitializationSystem.RegisterCableInNetworkMap) and
+                // rebuilds the SAN graph instead.
+                SanNetwork.MarkDirty();SanNetwork.RefreshChainSanFlags(id);
+            }
+            else
+            {
+                NetworkMap.instance.RegisterCableConnection(id,positions[0],positions[positions.Count-1],a.typeOfLink,b.typeOfLink,a.switchID,b.switchID,a.CustomerID,b.CustomerID,firstServer,lastServer);
+                a.parentServer?.RegisterLink(a);b.parentServer?.RegisterLink(b);
+                if(a.parentSwitch!=null&&!a.parentSwitch.isOn)a.parentSwitch.HandleNewCableWhileOff(id);
+                if(b.parentSwitch!=null&&!b.parentSwitch.isOn)b.parentSwitch.HandleNewCableWhileOff(id);
+            }
             var actualLength=Math.Max(.01,cp.currentCableLength>0?cp.currentCableLength:CablePositions.GetPathLength(positions));
             var actualCost=Math.Min(wire.CableCost,actualLength*native.World.CablePrices[wire.Medium]);
             player.UpdateCoin(-(float)actualCost,true,true);
@@ -79,5 +89,8 @@ internal static class NativeCommit
             progress($"Connected {++completed}/{plan.Wires.Length} cables");yield return 0;
         }
     }
+    static bool IsSan(CableLink l)=>l.typeOfLink is CableLink.TypeOfLink.StorageBox or CableLink.TypeOfLink.StorageSwitch or CableLink.TypeOfLink.HBA;
+    // Network ports use -1 when free; a SAN port may also report 0.
+    static bool Busy(CableLink l)=>IsSan(l)?l.cableIDsOnLink>0:l.cableIDsOnLink>=0;
     static V3 Point(Component c){var p=c.transform.position;return new(p.x,p.y,p.z);}
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {duration,rate,allows,moveVlan,topology,assigned,floorLayout,compatibleSnapshotVersion,lifeState,powerState,allocationRoute,routeLayout,physicalRouteLayout,currentCustomerRoute,duplicateAddresses,routeVlanLabel} from '../Web/ui.js';
+import {duration,rate,allows,moveVlan,topology,assigned,floorLayout,compatibleSnapshotVersion,lifeState,powerState,supportsPower,isSanDevice,allocationRoute,routeLayout,physicalRouteLayout,currentCustomerRoute,duplicateAddresses,routeVlanLabel} from '../Web/ui.js';
 import {edgeCurve,cableRate,bundleRate,mediumLabel,placeCableLabels,routeOrthogonalCable,placeCableTooltip} from '../Web/topology.js';
 import {denseTopology} from './topology-fixtures.js';
 import {topologyStructure,topologyOverview,compactTopology} from '../Web/layout.js';
@@ -47,6 +47,9 @@ test('power indicators distinguish unavailable, passive and broken devices witho
   assert.equal(powerState({status:'on'}).label,'On');assert.equal(powerState({status:'off'}).label,'Off');
   assert.equal(powerState({status:'broken'}).value,'broken');assert.equal(powerState({kind:'patchpanel'}).label,'Passive');
   assert.equal(powerState({kind:'router'}).value,'unknown');assert.equal(powerState({kind:'customer'}).value,'external');
+  const sanBox={kind:'equipment',status:'on',details:['Disks: 12 / 12','Device ID: box-1']};
+  assert.equal(isSanDevice(sanBox),true);assert.equal(supportsPower(sanBox),true);
+  assert.equal(isSanDevice({kind:'equipment',details:[]}),false);assert.equal(supportsPower({kind:'equipment'}),false);
 });
 
 test('duplicate address warnings include powered-off servers and normalize IPv4 text',()=>{
