@@ -16,7 +16,7 @@ namespace RackPilot;
 
 public sealed class Mod : MelonMod
 {
-    public const string Version = "0.3.4";
+    public const string Version = "0.3.5";
     const int Port = 8178;
     readonly ConcurrentQueue<Job> jobs = new();
     readonly string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));

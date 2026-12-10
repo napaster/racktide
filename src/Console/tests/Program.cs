@@ -124,6 +124,7 @@ Check(RackTide.Runtime.MetadataPreflight.EngineSupported(6000,6), "Current Unity
 Check(!RackTide.Runtime.MetadataPreflight.EngineSupported(6000,7) && !RackTide.Runtime.MetadataPreflight.EngineSupported(7000,0), "Unknown future engine layouts stop mod loading before native injection");
 Check(RackTide.Runtime.MetadataPreflight.EngineSupported(2022,3) && !RackTide.Runtime.MetadataPreflight.EngineSupported(0,0), "Known older and missing engine versions are distinguished");
 RouterTransactionChecks.Run(Check);
+SanTransactionChecks.Run(Check);
 // SAN storage assignment planning & validation
 {
     var before = new Dictionary<string, long> { ["srv1"] = 4000, ["stale"] = 2000 };
@@ -132,6 +133,7 @@ RouterTransactionChecks.Run(Check);
     Check(plan.Length == 2 && plan[0].ServerId == "srv1" && plan[0].Gb == 0 && plan[1].ServerId == "srv2" && plan[1].Gb == 6000, "SAN assignments shrink before growing so capacity is freed first");
     var releaseStale = Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("stale", 0) }, reachable);
     Check(releaseStale.Single().ServerId == "stale" && releaseStale.Single().Gb == 0, "SAN storage can be released from an unreachable server");
+    Check(Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("stale", 1000) }, reachable).Single().Gb == 1000, "Unreachable server allocations may shrink without releasing everything");
     Reject(() => Domain.PlanSanAssignments(8000, before, Array.Empty<Domain.SanAssignment>(), reachable), "Empty SAN assignment rejected");
     Reject(() => Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv1", -1) }, reachable), "Negative SAN assignment rejected");
     Reject(() => Domain.PlanSanAssignments(8000, before, new[] { new Domain.SanAssignment("srv1", 1000), new Domain.SanAssignment("srv1", 2000) }, reachable), "Duplicate SAN server assignment rejected");

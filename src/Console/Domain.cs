@@ -114,7 +114,7 @@ public static class Domain
             if (string.IsNullOrWhiteSpace(item.ServerId)) throw new ArgumentException("Server ID is required.");
             if (item.Gb < 0) throw new ArgumentException("Storage size must be a whole number of GB, zero or more.");
             var current = before.TryGetValue(item.ServerId, out var existing) ? existing : 0;
-            if (item.Gb > 0 && !reachable.Contains(item.ServerId)) throw new InvalidOperationException(item.ServerId + " has no SAN path to this storage box.");
+            if (item.Gb > current && !reachable.Contains(item.ServerId)) throw new InvalidOperationException(item.ServerId + " has no SAN path to this storage box.");
             if (item.Gb == 0 && current == 0 && !reachable.Contains(item.ServerId)) throw new InvalidOperationException(item.ServerId + " has no storage on this box.");
             if (!planned.TryAdd(item.ServerId, item.Gb)) throw new ArgumentException(item.ServerId + " is listed twice.");
         }

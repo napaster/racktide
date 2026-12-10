@@ -10,6 +10,26 @@ public static partial class GameBridge
 
     static string BoxId(StorageBox box) => "object:" + box.GetInstanceID();
 
+    static SanTransactions.Snapshot CaptureSan(StorageBox box)
+    {
+        Dictionary<string, long>? assignments = null;
+        var map = box.assignedGB;
+        if (map != null) { assignments = new(StringComparer.Ordinal); foreach (var entry in map) assignments.Add(entry.Key, entry.Value); }
+        return new(box.totalCapacityGB, assignments);
+    }
+
+    static void RestoreSan(StorageBox box, SanTransactions.Snapshot before)
+    {
+        // Construct the complete replacement before publishing it. Native
+        // assignment clamping cannot restore an originally over-capacity box.
+        Il2CppSystem.Collections.Generic.Dictionary<string, long>? map = null;
+        if (before.Assignments != null)
+        {
+            map = new(); foreach (var entry in before.Assignments) map.Add(entry.Key, entry.Value);
+        }
+        box.assignedGB = map;
+    }
+
     // Same limit as the game's storage dialog: effective capacity minus storage assigned to other servers.
     static long MaxAssignableGB(StorageBox box, string serverId) => Math.Max(0, box.totalCapacityGB - box.GetAssignedTotalGB(serverId));
 
@@ -49,31 +69,28 @@ public static partial class GameBridge
             if (!a.TryGetProperty("gb", out var g) || !g.TryGetInt64(out var gb)) throw new ArgumentException("Storage size must be a whole number of GB, zero or more.");
             requested.Add(new(id, gb));
         }
-        var before = new Dictionary<string, long>(StringComparer.Ordinal);
-        var map = box.assignedGB;
-        if (map != null) foreach (var e in map) before[e.Key] = e.Value;
-        var ordered = Domain.PlanSanAssignments(box.totalCapacityGB, before, requested, reachable);
+        var snapshot = CaptureSan(box);
+        var before = snapshot.Assignments ?? new Dictionary<string, long>(StringComparer.Ordinal);
+        var ordered = Domain.PlanSanAssignments(snapshot.CapacityGB, before, requested, reachable);
 
         var auditDir = Path.Combine(DataDirectory, "changes"); Directory.CreateDirectory(auditDir);
         var audit = Path.Combine(auditDir, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-san-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(audit + ".before.json", JsonSerializer.Serialize(new { utc = DateTime.UtcNow, operation = "san.assign", boxId, capacityGB = box.totalCapacityGB, before, requested = ordered }, Mod.Json));
         try
         {
-            foreach (var item in ordered)
+            SanTransactions.Apply(snapshot, ordered, () => CaptureSan(box), item =>
             {
                 SanSync.AssignStorage(box, item.ServerId, item.Gb);
                 box.TryGetAssignedGB(item.ServerId, out var actual);
                 if (actual != item.Gb) throw new InvalidOperationException($"The game kept {actual} GB for {item.ServerId} instead of {item.Gb} GB.");
-            }
+            }, state => RestoreSan(box, state), SanNetwork.MarkDirty);
         }
         catch (Exception ex)
         {
-            try { SanNetwork.MarkDirty(); } catch { }
             InventoryCache.Invalidate();
-            try { File.WriteAllText(audit + ".error.json", JsonSerializer.Serialize(new { error = ex.Message }, Mod.Json)); } catch { }
+            try { File.WriteAllText(audit + ".error.json", JsonSerializer.Serialize(new { error = ex.ToString(), rollbackIncomplete = ex is AggregateException, after = CaptureSan(box) }, Mod.Json)); } catch { }
             throw;
         }
-        SanNetwork.MarkDirty();
         InventoryCache.Invalidate();
         string? auditWarning = null;
         var final = new Dictionary<string, long>(StringComparer.Ordinal);

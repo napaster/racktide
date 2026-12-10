@@ -1,5 +1,14 @@
 # Changelog
 
+## Console 0.3.5 / CableFlow 3.2.0
+
+- Add CableFlow Rescan for manual route, color and module changes, plus whitelisted local UI overrides under `UserData/RackTide/CableFlow/web/` (#41).
+- Persist the top-to-bottom or bottom-to-top server wiring order; rack copying and F10 follow it without rearranging existing cables (#42).
+- Separate stacked rack floors in Console and CableFlow, retain per-floor cameras and static wall patch-panel connections. Infer floors from horizontal tray pieces, excluding vertical risers and support connectors from ceiling averages (#43).
+- Add SAN storage/HBA inventory, power, capacity and assignment controls, local SAN rack planning and the configurable Alt+F10 shortcut (#44). Preserve separate fabric guides and the normal cable previews, costs and native endpoint validation.
+- Treat HBA cards as server attachments when copying racks with different server counts. Copy SAN server patterns from the last free storage-switch port down; unused/new HBA cards do not block Ethernet copying.
+- Make SAN assignment batches verify the complete resulting allocation and restore the exact original map after native errors, clamping or refresh failures. Detect/report incomplete rollback, including null and originally over-capacity maps. Permit partial reductions of unreachable allocations without permitting growth.
+
 ## CableFlow 3.1.3
 
 - Render the configured rack shortcut using an inactive native hint clone with its own text and the game's outlined keycap. Centre and fit multi-character keys such as F10 inside the border. Disable the native action resolver before activation; it cannot resolve mod-created actions reliably on the tested game. Stop failed hint creation once instead of recreating and discarding input assets every five seconds.

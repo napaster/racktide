@@ -388,6 +388,26 @@ static class WiringChecks
             var tplBot=Planner.FromRack(servers,new("r1","r2",new()),bottomUp:true);
             Check(tplTop.Single(r=>r.A=="new-nic-1").B=="new-tor-1"&&tplBot.Single(r=>r.A=="new-nic-2").B=="new-tor-1","Rack template server copy respects the chosen top-down or bottom-up order");
         }
+        // HBA cardinality follows the number of servers, not fixed rack gear.
+        {
+            var hbDevices=new[]{
+                new DeviceInfo("old-hba","Old HBA","hba","HBA","r1",new(0,.5,0),1),
+                new DeviceInfo("new-hba-1","New HBA 1","hba","HBA","r2",new(10,.5,0),1),
+                new DeviceInfo("new-hba-2","New HBA 2","hba","HBA","r2",new(10,.2,0),2)};
+            PortInfo Hp(string id,string d,int index,int cable=-1)=>new(id,d,index,Medium.Fibre,-1,-1,32,cable,new(0,.5,0));
+            var hbaPorts=new[]{Hp("old-hba:0","old-hba",0),Hp("new-hba-1:0","new-hba-1",0),Hp("new-hba-2:0","new-hba-2",0)};
+            var unconnected=servers with{Devices=servers.Devices.Concat(hbDevices).ToArray(),Ports=servers.Ports.Concat(hbaPorts).ToArray()};
+            var ethernet=Planner.FromRack(servers,new("r1","r2",new()));
+            Check(Planner.FromRack(unconnected,new("r1","r2",new())).SequenceEqual(ethernet),"Different unused HBA counts do not break Ethernet rack copying");
+            Check(Planner.FromRack(unconnected with{Devices=unconnected.Devices.Where(d=>d.Id!="old-hba").ToArray()},new("r1","r2",new())).SequenceEqual(ethernet),"Target-only HBA cards do not require a nonexistent SAN template");
+            var sanTemplate=unconnected with{
+                Devices=unconnected.Devices.Concat(new[]{new DeviceInfo("old-san","Old SAN switch","storageswitch","SSW","r1",new(0,1,0)),new DeviceInfo("new-san","New SAN switch","storageswitch","SSW","r2",new(10,1,0))}).ToArray(),
+                Ports=unconnected.Ports.Select(p=>p.Id=="old-hba:0"?p with{CableId=90}:p).Concat(new[]{Hp("old-san:7","old-san",7,90),Hp("new-san:0","new-san",0),Hp("new-san:6","new-san",6),Hp("new-san:7","new-san",7)}).ToArray(),
+                Wires=unconnected.Wires.Append(new ExistingWire(90,"old-hba:0","old-san:7",Medium.Fibre,"#00FF00",32,Array.Empty<string>())).ToArray()};
+            var copied=Planner.FromRack(sanTemplate,new("r1","r2",new()));
+            Check(copied.Count(r=>r.ReferenceCable==90)==2&&copied.Single(r=>r.A=="new-hba-1:0").B=="new-san:7"&&copied.Single(r=>r.A=="new-hba-2:0").B=="new-san:6","SAN templates copy unequal HBA counts and reserve switch ports from the end");
+            Check(Planner.FromRack(sanTemplate,new("r1","r2",new()),bottomUp:true).Single(r=>r.A=="new-hba-2:0").B=="new-san:7","HBA template copies retain the selected server order");
+        }
         Console.WriteLine($"{count} wiring planner checks passed.");
     }
 }
