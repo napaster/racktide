@@ -4,7 +4,19 @@ using System.Text.Json;
 
 namespace RackAutoCableFix.Wiring;
 
-public enum Medium { UTP, Fibre, QFibre }
+public enum Medium { UTP, Fibre, QFibre, FC }
+public static class CableCatalog
+{
+    // Native SAN mode uses the ordinary type-1 fibre reel. FC is a distinct
+    // endpoint/route medium in our planner, not a fourth native reel prefab.
+    public static void RecordReel(Dictionary<Medium,double> prices,int nativeType,double length,double price)
+    {
+        if(nativeType is <0 or >2||length<=0||price<0||!double.IsFinite(length)||!double.IsFinite(price))return;
+        void Record(Medium medium)=>prices[medium]=Math.Min(prices.GetValueOrDefault(medium,double.PositiveInfinity),price/length);
+        Record((Medium)nativeType);
+        if(nativeType==1)Record(Medium.FC);
+    }
+}
 public enum CableRole { Any, Primary, Backup }
 public sealed record V3(double X, double Y, double Z)
 {
@@ -20,7 +32,7 @@ public sealed record EdgeInfo(string A, string B);
 public sealed record ExistingWire(int Id, string A, string B, Medium Medium, string Color, double Speed, string[] Holders, bool Direct = false);
 public sealed record ModuleChoice(int Id, int Family, Medium Medium, double Speed, double Price);
 public sealed record WorldInfo(string Scene, RackInfo[] Racks, DeviceInfo[] Devices, PortInfo[] Ports, HolderInfo[] Holders,
-    SectionInfo[] Sections, EdgeInfo[] Edges, ExistingWire[] Wires, ModuleChoice[] Modules, Dictionary<Medium,double> CablePrices,LaneInfo[]? Lanes=null)
+    SectionInfo[] Sections, EdgeInfo[] Edges, ExistingWire[] Wires, ModuleChoice[] Modules, Dictionary<Medium,double> CablePrices,LaneInfo[]? Lanes=null,bool Designer=false)
 {
     public string Fingerprint() => Hash(JsonSerializer.Serialize(this));
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
